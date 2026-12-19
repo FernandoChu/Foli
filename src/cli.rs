@@ -19,6 +19,7 @@ use crate::text::printable_lines;
 use crate::{fsutil, launch, tui};
 
 mod imports;
+mod recovery;
 use imports::InputFormat;
 
 const SCHEMA_VERSION: u32 = 1;
@@ -170,7 +171,8 @@ enum Command {
     /// Change some fields of a reference from JSON on stdin
     #[command(after_help = UPDATE_HELP)]
     Update {
-        item: String,
+        #[arg(required = true)]
+        items: Vec<String>,
         /// Read one JSON object from stdin
         #[arg(long)]
         stdin: bool,
@@ -246,17 +248,71 @@ enum Command {
         #[arg(long, value_name = "ATTACHMENT")]
         attachment: Option<String>,
     },
-    /// Move a reference to the trash
+    /// Move one or more references to recoverable trash
     Trash {
-        item: String,
+        #[arg(required = true)]
+        items: Vec<String>,
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Take a reference out of the trash
+    /// Restore trashed references or extract a backup into an isolated home
     Restore {
-        item: String,
+        #[arg(required_unless_present = "backup", conflicts_with = "backup")]
+        items: Vec<String>,
+        /// A snapshot directory created with foli backup
+        #[arg(long, requires = "to", conflicts_with = "if_revision")]
+        backup: Option<PathBuf>,
+        /// A new or empty isolated home directory
+        #[arg(long, requires = "backup")]
+        to: Option<PathBuf>,
         #[command(flatten)]
         write: WriteArgs,
+    },
+    /// Permanently forget a trashed reference. Keep its files by default
+    Purge {
+        item: String,
+        #[arg(long)]
+        confirm: bool,
+        /// Additionally delete unchanged, unshared Foli-created copies
+        #[arg(long)]
+        delete_files: bool,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Reverse the most recent trash, restore, bulk update or key regeneration
+    Undo {
+        /// Only undo this action token (from --dry-run)
+        #[arg(long)]
+        if_action: Option<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Check SQLite, citation keys, search, exports and attachment checksums
+    Check {
+        /// Recreate the search index from the stored references before checking
+        #[arg(long)]
+        rebuild_index: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show paths, item counts, versions and queued jobs
+    #[command(visible_alias = "doctor")]
+    Diagnostics,
+    /// Resume pending automatic exports
+    Recover {
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Create or verify a versioned snapshot
+    Backup {
+        /// Parent directory for a new snapshot
+        #[arg(long, visible_alias = "output", conflicts_with = "verify")]
+        directory: Option<PathBuf>,
+        /// Check an existing snapshot without restoring it
+        #[arg(long)]
+        verify: Option<PathBuf>,
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Merge SOURCE into TARGET, which keeps its UUID and primary key
     Merge {
@@ -496,10 +552,18 @@ fn execute(command: Command, json: bool) -> Result<Response> {
             let item = open(false)?.show(&item)?;
             Ok(Response::new(json!(item), describe(&item)))
         }
-        Command::Update { item, stdin, write } => {
+        Command::Update {
+            items,
+            stdin,
+            write,
+        } => {
+            if items.len() > 1 {
+                return recovery::batch(items, write, Some(read_patch(stdin)?), false);
+            }
+            let item = &items[0];
             let patch = read_patch(stdin)?;
             let mut library = open(!write.dry_run)?;
-            let outcome = library.update(&item, &patch, write.if_revision, write.dry_run)?;
+            let outcome = library.update(item, &patch, write.if_revision, write.dry_run)?;
             Ok(changed("Updated", outcome, write.dry_run))
         }
         Command::Attach {
@@ -549,16 +613,37 @@ fn execute(command: Command, json: bool) -> Result<Response> {
             });
             Ok(Response::new(data, format!("Opened {}\n", path.display())))
         }
-        Command::Trash { item, write } => {
-            let mut library = open(!write.dry_run)?;
-            let outcome = library.set_trashed(&item, true, write.if_revision, write.dry_run)?;
-            Ok(changed("Trashed", outcome, write.dry_run))
+        Command::Trash { items, write } => recovery::batch(items, write, None, true),
+        Command::Restore {
+            items,
+            backup,
+            to,
+            write,
+        } => {
+            if let (Some(snapshot), Some(home)) = (backup, to) {
+                let report = crate::backup::restore(&snapshot, &home, write.dry_run)?;
+                return Ok(recovery::snapshot("Restore", report, write.dry_run));
+            }
+            recovery::batch(items, write, None, false)
         }
-        Command::Restore { item, write } => {
-            let mut library = open(!write.dry_run)?;
-            let outcome = library.set_trashed(&item, false, write.if_revision, write.dry_run)?;
-            Ok(changed("Restored", outcome, write.dry_run))
-        }
+        Command::Purge {
+            item,
+            confirm,
+            delete_files,
+            write,
+        } => recovery::purge(item, confirm, delete_files, write),
+        Command::Undo { if_action, dry_run } => recovery::undo(if_action, dry_run),
+        Command::Check {
+            rebuild_index,
+            dry_run,
+        } => recovery::check(rebuild_index, dry_run),
+        Command::Diagnostics => recovery::diagnostics(),
+        Command::Recover { dry_run } => recovery::recover(dry_run),
+        Command::Backup {
+            directory,
+            verify,
+            dry_run,
+        } => recovery::backup(directory, verify, dry_run),
         Command::Merge {
             target,
             source,

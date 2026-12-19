@@ -269,7 +269,8 @@ fn header_line(app: &App, width: usize) -> Line<'static> {
     } else {
         "references"
     };
-    let mut text = format!("{count} {noun} | sort {} {arrow}", app.sort.as_str());
+    let view = if app.trash { "TRASH | " } else { "" };
+    let mut text = format!("{view}{count} {noun} | sort {} {arrow}", app.sort.as_str());
     let count = app.selection_count();
     if count > 0 {
         text.push_str(&format!(" | {count} selected"));
@@ -288,7 +289,15 @@ fn header_line(app: &App, width: usize) -> Line<'static> {
 
 fn empty(frame: &mut Frame, area: Rect, app: &App) {
     let width = area.width.into();
-    let lines = if app.query.is_empty() {
+    let lines = if app.trash && app.query.is_empty() {
+        vec![
+            "Trash is empty.".into(),
+            format!(
+                "Press {} to return to the library.",
+                app.keys.key(Action::ToggleTrash)
+            ),
+        ]
+    } else if app.query.is_empty() {
         vec![
             "Your library is empty.".to_string(),
             format!("Press {} to add a reference.", app.keys.key(Action::Add)),
@@ -431,6 +440,16 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
     let (name, hints): (&str, String) = match &app.mode {
         Mode::Search { input: field, .. } => return prompt(frame, area, "/", field),
         Mode::Command { input: field } => return prompt(frame, area, ":", field),
+        Mode::Normal if app.trash => (
+            "TRASH",
+            format!(
+                "{} restore  {} library  {} undo  {} help",
+                app.keys.key(Action::Trash),
+                app.keys.key(Action::ToggleTrash),
+                app.keys.key(Action::Undo),
+                app.keys.key(Action::Help)
+            ),
+        ),
         Mode::Normal => {
             let mut hints = String::new();
             if app.pending_keys() {
@@ -459,6 +478,13 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
             (if app.visual() { "VISUAL" } else { "NORMAL" }, hints)
         }
         Mode::Review(screen) => match screen.as_ref() {
+            Review::Report { confirm, .. } => {
+                if confirm.is_some() {
+                    ("REVIEW", "y confirm  j/k scroll  Esc cancel".into())
+                } else {
+                    ("REPORT", "j/k scroll  Esc close".into())
+                }
+            }
             Review::Waiting { writing, .. } => (
                 "BUSY",
                 if *writing {
@@ -924,6 +950,23 @@ fn review(frame: &mut Frame, area: Rect, screen: &Review) {
                 show(3 + i, text, Style::new());
             }
             frame.set_cursor_position((area.x + col as u16, area.y + 3 + (row - first) as u16));
+        }
+        Review::Report {
+            title,
+            lines,
+            scroll,
+            ..
+        } => {
+            show(0, title, ACCENT);
+            for (i, text) in lines
+                .iter()
+                .skip(*scroll)
+                .flat_map(|text| Input::multiline(text).wrapped(width).0)
+                .take(height - 2)
+                .enumerate()
+            {
+                show(i + 2, &text, Style::new());
+            }
         }
         Review::Waiting { writing, .. } => show(
             0,

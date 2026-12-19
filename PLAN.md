@@ -4,7 +4,7 @@ Foli is a personal, Linux-first reference manager with an interactive terminal i
 
 Foli starts with an empty SQLite database. It can link individual files already in `~/Library`. It does not scan that directory on startup or depend on a Zotero installation, database, export or migration. Better BibTeX provides the inspiration for configurable citation keys. Exact compatibility with another application's output is outside the project scope.
 
-Milestones 1 through 3 are implemented. See the [user guide](README.md) for terminal controls, CLI commands, import and refresh workflows, and configuration. Milestone 4 covers recovery and the first usable release.
+Milestones 1 through 4 are implemented. See the [user guide](README.md) for terminal controls, CLI commands, import and refresh workflows, backup, recovery and configuration.
 
 ## First usable release
 
@@ -256,9 +256,9 @@ Use `Esc` to return to the previous view. Bind `y` to copy the primary key immed
 
 ### Milestone 4 — Recovery and first usable release
 
-- [ ] Implement trash, undo for bulk edits, integrity checks, diagnostics, verified backup and isolated restore. Include CLI `trash`, `restore`, `check` and `backup` commands.
-- [ ] Test interrupted writes, recovery of pending exports, schema upgrades and offline operation. Restore a snapshot and compare attachment checksums, key aliases and generated bibliographies.
-- [ ] Pass all first-release acceptance tests using an isolated library. No existing research project or external reference manager is required.
+- [x] Implement trash, undo for bulk edits, integrity checks, diagnostics, verified backup and isolated restore. Include CLI `trash`, `restore`, `check` and `backup` commands.
+- [x] Test interrupted writes, recovery of pending exports, schema upgrades and offline operation. Restore a snapshot and compare attachment checksums, key aliases and generated bibliographies.
+- [x] Pass all first-release acceptance tests using an isolated library. No existing research project or external reference manager is required.
 
 ### Milestone 5 — Automatic PDF downloads
 

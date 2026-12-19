@@ -550,3 +550,77 @@ fn an_abandoned_lookup_does_not_interrupt_manual_entry() {
     session.shows("Unsaved work");
     assert!(session.app.ids.is_empty());
 }
+
+#[test]
+fn trash_confirmation_and_undo_follow_the_selection() {
+    let mut s = Session::new(&[ONE, TWO]);
+    s.keys("vjd");
+    s.shows("Move to trash?");
+    s.press(KeyCode::Esc);
+    assert_eq!(s.app.ids.len(), 2);
+    s.keys("dy");
+    s.finish_jobs();
+    assert!(s.app.ids.is_empty());
+    s.keys("T");
+    s.shows("TRASH");
+    assert_eq!(s.app.ids.len(), 2);
+    s.keys("dy");
+    s.finish_jobs();
+    assert_eq!(s.app.ids.len(), 1);
+    s.keys("u");
+    s.shows("Undo restore?");
+    s.keys("y");
+    s.finish_jobs();
+    assert_eq!(s.app.ids.len(), 2);
+    s.keys("uy");
+    s.finish_jobs();
+    s.shows("Trash is empty");
+    s.keys("T");
+    s.shows("2 references");
+}
+
+#[test]
+fn confirmation_rejects_concurrent_changes_to_a_selected_row() {
+    let mut s = Session::new(&[ONE, TWO]);
+    s.keys("vjd");
+    s.other()
+        .update(
+            "two",
+            &Patch::from_json(r#"{"title":"Edited elsewhere"}"#).unwrap(),
+            None,
+            false,
+        )
+        .unwrap();
+    s.keys("y");
+    s.finish_jobs();
+    s.shows("revision");
+    assert!(s.item("one").deleted_at.is_none());
+    assert!(s.item("two").deleted_at.is_none());
+}
+
+#[test]
+fn startup_replays_pending_exports_and_reports_show_in_the_tui() {
+    let mut s = Session::new(&[ONE]);
+    let bibliography = s.path("Library.bib");
+    let original = fs::read(&bibliography).unwrap();
+    let other = s.other();
+    other.connection.execute(
+        "INSERT INTO pending_work(job_type,target,state,updated_at) VALUES('export',?1,'pending','')",
+        [bibliography.to_str().unwrap()]).unwrap();
+    fs::rename(&bibliography, s.path("old.bib")).unwrap();
+    s.app = App::new(other.paths.clone(), Config::default(), KeyMap::default()).unwrap();
+    s.finish_jobs();
+    assert_eq!(fs::read(bibliography).unwrap(), original);
+    assert!(!other.has_pending_exports().unwrap());
+    for (command, title) in [
+        (":check", "Library check complete"),
+        (":diagnostics", "Diagnostics"),
+        (":backup", "Backup verified"),
+    ] {
+        s.keys(command);
+        s.press(KeyCode::Enter);
+        s.finish_jobs();
+        s.shows(title);
+        s.press(KeyCode::Esc);
+    }
+}

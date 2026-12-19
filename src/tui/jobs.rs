@@ -21,6 +21,7 @@ use crate::{fsutil, launch};
 
 #[derive(Debug)]
 pub enum Job {
+    Recover,
     Review {
         request: u64,
         task: Box<Task>,
@@ -175,6 +176,16 @@ impl Jobs {
 fn run(job: Job, paths: Paths, config: Config) -> Done {
     let open = |write: bool| Library::open(paths.clone(), config.clone(), write);
     match job {
+        Job::Recover => Done::Finished(open(true).and_then(|lib| {
+            let report = lib.recover()?;
+            if let Some(e) = report.error(Kind::Failure) {
+                return Err(e);
+            }
+            Ok(format!(
+                "Recovered {} automatic exports",
+                report.written.len()
+            ))
+        })),
         Job::Review { request, task } => Done::Review {
             request,
             result: Box::new(open(task.writing()).and_then(|mut lib| task.run(&mut lib))),

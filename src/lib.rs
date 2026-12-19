@@ -1,6 +1,7 @@
 //! Foli: a personal, local-first reference manager.
 
 pub mod attachments;
+pub mod backup;
 pub mod bib;
 pub mod bib_import;
 pub mod citekey;

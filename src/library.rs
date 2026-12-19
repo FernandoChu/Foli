@@ -23,8 +23,10 @@ use crate::model::{
 };
 use crate::search;
 
+pub mod check;
 pub mod imports;
 pub mod keys;
+pub mod recovery;
 
 pub struct Library {
     pub(crate) connection: Connection,
@@ -235,18 +237,12 @@ impl Library {
         if_revision: Option<i64>,
         dry_run: bool,
     ) -> Result<Outcome<Changed>> {
-        self.mutate(dry_run, |connection| {
-            let before = load(connection, &resolve(connection, selector)?)?;
-            require_revision(&before, if_revision)?;
-            let mut item = before.clone();
-            if trashed != before.deleted_at.is_some() {
-                item.deleted_at = if trashed {
-                    Some(db::now(connection)?)
-                } else {
-                    None
-                };
-            }
-            finish_change(connection, &before, item, &before.key, Vec::new())
+        let target = recovery::Target::new(selector, if_revision);
+        let outcome = self.trash_many(&[target], trashed, dry_run)?;
+        Ok(Outcome {
+            value: outcome.value.into_iter().next().unwrap(),
+            warnings: outcome.warnings,
+            export_error: outcome.export_error,
         })
     }
 
@@ -313,6 +309,7 @@ impl Library {
                 [&source.id],
             )?;
             connection.execute("UPDATE import_history SET item_id=?1 WHERE item_id=?2", [&item.id, &source.id])?;
+            recovery::forget(connection,&source.id)?;
             connection.execute("DELETE FROM items WHERE id = ?1", [&source.id])?;
 
             item.revision += 1;
@@ -496,12 +493,33 @@ fn write_export(
     replace_unmanaged: bool,
 ) -> Result<Vec<Warning>> {
     let destination = fsutil::export_path(paths, &target.path)?;
+    // A staged file is created only after recording a fresh, unpredictable
+    // name. Never scan or clean up other programs' temporary files.
+    let prior: Option<String> = connection.query_row(
+        "SELECT stage_id FROM pending_work WHERE job_type='export' AND target=?1",
+        [target.name()],
+        |row| row.get(0),
+    )?;
+    if let Some(id) = prior.and_then(|s| Uuid::parse_str(&s).ok()) {
+        let staged = destination.with_file_name(fsutil::export_stage(id));
+        if staged != destination
+            && staged.symlink_metadata().is_ok_and(|m| m.is_file())
+            && fsutil::ensure_managed(&staged).is_ok()
+        {
+            std::fs::remove_file(&staged).map_err(|e| Error::io(staged.display(), &e))?;
+        }
+    }
     if !replace_unmanaged {
         fsutil::ensure_managed(&destination)?;
     }
     let rendered = bib::render(&active_items(connection)?, target.format)?;
     let text = format!("{MANAGED_HEADER}\n\n{}", rendered.text);
-    fsutil::write_atomic(&destination, text.as_bytes(), true)?;
+    let id = Uuid::new_v4();
+    connection.execute(
+        "UPDATE pending_work SET stage_id=?1 WHERE job_type='export' AND target=?2",
+        params![id.to_string(), target.name()],
+    )?;
+    fsutil::publish(&destination, text.as_bytes(), true, Some(id))?;
     Ok(rendered.warnings)
 }
 

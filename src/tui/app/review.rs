@@ -1,6 +1,7 @@
 //! Review screens and their background operations. A late network result
 //! belongs to its request and must never replace a newer editor or review.
 use super::*;
+use crate::library::recovery::Target;
 use crate::library::{
     Added,
     imports::{Draft, Refresh, looks_like_bib},
@@ -9,6 +10,12 @@ use crate::library::{
 
 #[derive(Debug)]
 pub enum Review {
+    Report {
+        title: String,
+        lines: Vec<String>,
+        scroll: usize,
+        confirm: Option<Box<Task>>,
+    },
     Input(Input),
     Batch(List),
     Metadata {
@@ -78,6 +85,11 @@ impl List {
 
 #[derive(Debug)]
 pub enum Task {
+    Check,
+    Diagnostics,
+    Backup,
+    Trash(Vec<Target>, bool),
+    Undo(String),
     Lookup(String),
     Recheck {
         drafts: Vec<Draft>,
@@ -101,14 +113,75 @@ impl Task {
     pub fn writing(&self) -> bool {
         matches!(
             self,
-            Self::Save(_) | Self::Apply(_) | Self::Rename(..) | Self::Formula(_)
+            Self::Backup
+                | Self::Trash(..)
+                | Self::Undo(_)
+                | Self::Save(_)
+                | Self::Apply(_)
+                | Self::Rename(..)
+                | Self::Formula(_)
         )
     }
     pub fn run(self, library: &mut Library) -> Result<Update> {
         let done = |message: String, error: Option<Error>| {
             Ok(Update::Saved(message, error.map(|e| e.message)))
         };
+        let report = |title: &str, lines: Vec<String>| {
+            Ok(Update::Screen(Review::Report {
+                title: title.to_owned(),
+                lines,
+                scroll: 0,
+                confirm: None,
+            }))
+        };
         match self {
+            Self::Check => {
+                let result = library.check()?;
+                report(
+                    if result.ok {
+                        "Library check complete"
+                    } else {
+                        "Library needs attention"
+                    },
+                    result.lines(),
+                )
+            }
+            Self::Diagnostics => report(
+                "Diagnostics",
+                format!("{:#}", library.diagnostics()?)
+                    .lines()
+                    .map(String::from)
+                    .collect(),
+            ),
+            Self::Backup => {
+                let result = crate::backup::create(library, &library.backup_directory()?, false)?;
+                report(
+                    "Backup verified",
+                    vec![
+                        format!("{} references, {} files", result.items, result.files),
+                        result.path.display().to_string(),
+                    ],
+                )
+            }
+            Self::Trash(targets, trash) => {
+                let outcome = library.trash_many(&targets, trash, false)?;
+                let verb = if trash { "Trashed" } else { "Restored" };
+                done(
+                    format!("{verb} {}. Use :undo to reverse.", outcome.value.len()),
+                    outcome.export_error,
+                )
+            }
+            Self::Undo(token) => {
+                let outcome = library.undo(Some(&token), false)?;
+                done(
+                    format!(
+                        "Undid {} for {} references",
+                        outcome.value.action,
+                        outcome.value.keys.len()
+                    ),
+                    outcome.export_error,
+                )
+            }
             Self::Lookup(input) => {
                 let drafts = library.prepare(&input, looks_like_bib(&input))?;
                 Ok(Update::Screen(Review::Batch(List::preview(
@@ -171,6 +244,49 @@ impl App {
         self.mode = Mode::Review(Box::new(screen));
     }
 
+    pub(super) fn maintenance(&mut self, task: Task) {
+        self.start_review(task, None)
+    }
+
+    pub(super) fn confirm_trash(&mut self) {
+        let mut targets = Vec::new();
+        let mut lines = Vec::new();
+        for id in self.targets() {
+            let item = match self.library.show(&id) {
+                Ok(item) if item.id == id && item.deleted_at.is_some() == self.trash => item,
+                _ => return self.error("Selection changed. Reload and select again."),
+            };
+            targets.push(Target::new(&id, Some(item.revision)));
+            lines.push(format!("{}  {}", item.key, item.title()));
+        }
+        if targets.is_empty() {
+            return self.info("Select a reference first");
+        }
+        let verb = if self.trash {
+            "Restore from trash"
+        } else {
+            "Move to trash"
+        };
+        self.review(Review::Report {
+            title: format!("{verb}?  {} selected", targets.len()),
+            lines,
+            scroll: 0,
+            confirm: Some(Box::new(Task::Trash(targets, !self.trash))),
+        });
+    }
+
+    pub(super) fn confirm_undo(&mut self) {
+        match self.library.latest_undo() {
+            Ok(step) => self.review(Review::Report {
+                title: format!("Undo {}?  {} references", step.action, step.keys.len()),
+                lines: step.keys,
+                scroll: 0,
+                confirm: Some(Box::new(Task::Undo(step.token))),
+            }),
+            Err(e) => self.error(e.message),
+        }
+    }
+
     fn start_review(&mut self, task: Task, previous: Option<Review>) {
         self.requests += 1;
         let request = self.requests;
@@ -220,6 +336,10 @@ impl App {
                 self.review(screen)
             }
             Ok(Update::Saved(message, problem)) => {
+                if matches!(previous.as_deref(), Some(Review::Report { .. })) {
+                    self.selected.clear();
+                    self.anchor = None;
+                }
                 self.refresh();
                 if let Some(problem) = problem {
                     self.error(format!("{message}. {problem}"))
@@ -313,6 +433,19 @@ impl App {
             return;
         }
         match screen.as_mut() {
+            Review::Report {
+                lines,
+                scroll,
+                confirm,
+                ..
+            } => {
+                if key.code == KeyCode::Char('y')
+                    && let Some(task) = confirm.take()
+                {
+                    return self.start_review(*task, Some(*screen));
+                }
+                scroll_by(scroll, lines.len());
+            }
             Review::Waiting { .. } => {}
             Review::Input(input) => {
                 if save || key.code == KeyCode::Enter && !key.modifiers.contains(KeyModifiers::ALT)

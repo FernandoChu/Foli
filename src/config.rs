@@ -103,9 +103,16 @@ pub struct Config {
     pub citekeys: Citekeys,
     pub exports: Vec<ExportProfile>,
     pub attachments: Attachments,
+    pub backups: Backups,
     /// Commands by lowercase file extension, plus `default`.
     pub viewers: BTreeMap<String, CommandLine>,
     pub clipboard: Clipboard,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Backups {
+    pub directory: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -174,6 +181,7 @@ impl Default for Config {
                 automatic: true,
             }],
             attachments: Attachments::default(),
+            backups: Backups::default(),
             viewers: BTreeMap::new(),
             clipboard: Clipboard::default(),
         }

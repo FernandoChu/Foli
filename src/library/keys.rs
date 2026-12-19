@@ -65,11 +65,14 @@ impl Library {
                 ));
             }
             let mut touched = Vec::new();
+            let mut undo = recovery::Undo::new("regenerate");
             for change in changes.iter().filter(|c| c.old != c.new) {
                 let item = load(db, &change.id)?;
                 finish_change(db, &item, item.clone(), &change.new, vec![])?;
+                undo.push(&item);
                 touched.push(change.id.clone());
             }
+            undo.record(db)?;
             Ok(Change {
                 value: touched.len(),
                 touched,

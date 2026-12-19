@@ -61,12 +61,32 @@ pub fn save_export(paths: &Paths, path: &Path, text: &str, force: bool) -> Resul
 
 /// Write beside the destination, sync, then publish the whole file in one operation.
 pub fn write_atomic(path: &Path, contents: &[u8], replace: bool) -> Result<()> {
+    publish(path, contents, replace, None)
+}
+
+pub(crate) fn export_stage(id: uuid::Uuid) -> String {
+    format!(".foli-export-{id}.part")
+}
+
+pub(crate) fn publish(
+    path: &Path,
+    contents: &[u8],
+    replace: bool,
+    stage: Option<uuid::Uuid>,
+) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| Error::invalid("missing output directory"))?;
     let failed =
         |error: std::io::Error| Error::io(format!("cannot write {}", path.display()), &error);
-    let mut file = tempfile::NamedTempFile::new_in(parent).map_err(failed)?;
+    let mut file = match stage {
+        Some(id) => tempfile::Builder::new()
+            .prefix(&export_stage(id))
+            .rand_bytes(0)
+            .tempfile_in(parent),
+        None => tempfile::NamedTempFile::new_in(parent),
+    }
+    .map_err(failed)?;
     file.write_all(contents).map_err(failed)?;
     if let Ok(metadata) = fs::metadata(path) {
         file.as_file()

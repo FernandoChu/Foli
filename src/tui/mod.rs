@@ -31,6 +31,10 @@ use crate::text::printable;
 use app::App;
 use keys::KeyMap;
 
+pub(crate) fn valid_bindings(text: &str) -> bool {
+    KeyMap::parse(text).is_ok()
+}
+
 /// How long to wait for a key before looking at finished jobs and signals.
 const TICK: Duration = Duration::from_millis(100);
 /// How often to look for changes by other processes.

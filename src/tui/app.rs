@@ -26,6 +26,14 @@ use review::Review;
 
 /// Commands for `:`, with their arguments and a description.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
+    ("trash", "", "Move the selection to trash"),
+    ("restore", "", "Restore the selection from trash"),
+    ("toggle_trash", "", "Switch between library and trash"),
+    ("undo", "", "Review the most recent reversible action"),
+    ("check", "", "Check library and attachments"),
+    ("diagnostics", "", "Show paths, counts and pending work"),
+    ("backup", "", "Create a verified snapshot"),
+    ("recover", "", "Retry interrupted exports"),
     ("add", "[ID]", "Add a reference"),
     ("import", "[ID]", "Import identifiers or a bibliography"),
     ("fetch", "", "Review fresh metadata"),
@@ -163,6 +171,7 @@ pub struct App {
     pub keys: KeyMap,
     pub mode: Mode,
     pub status: Option<Status>,
+    pub trash: bool,
     pub query: String,
     pub query_error: Option<String>,
     pub sort: Sort,
@@ -204,6 +213,7 @@ impl App {
             keys,
             mode: Mode::Normal,
             status: None,
+            trash: false,
             query: String::new(),
             query_error: None,
             sort: preferences.sort,
@@ -224,6 +234,9 @@ impl App {
             quit: false,
         };
         app.refresh();
+        if app.library.has_pending_exports()? {
+            app.jobs.start(Job::Recover);
+        }
         Ok(app)
     }
 
@@ -310,6 +323,7 @@ impl App {
         let options = Options {
             sort: self.sort,
             descending: self.descending,
+            trash: self.trash,
             ..Options::default()
         };
         match self.library.search_ids(&self.query, &options) {
@@ -325,7 +339,7 @@ impl App {
             .unwrap_or(self.cursor)
             .min(self.ids.len().saturating_sub(1));
         if !self.selected.is_empty()
-            && let Ok(active) = self.library.search_ids("", &Options::default())
+            && let Ok(active) = self.library.search_ids("", &options)
         {
             let active: BTreeSet<String> = active.into_iter().collect();
             self.selected.retain(|id| active.contains(id));
@@ -700,7 +714,29 @@ impl App {
 
     fn run(&mut self, action: Action) {
         let last = self.ids.len().saturating_sub(1);
+        if self.trash
+            && matches!(
+                action,
+                Action::Edit
+                    | Action::Attach
+                    | Action::Add
+                    | Action::Import
+                    | Action::Fetch
+                    | Action::Export
+            )
+        {
+            return self.info("Restore the reference or return to the library first");
+        }
         match action {
+            Action::ToggleTrash => {
+                self.trash = !self.trash;
+                self.selected.clear();
+                self.anchor = None;
+                self.set_query("");
+                self.refresh();
+            }
+            Action::Trash => self.confirm_trash(),
+            Action::Undo => self.confirm_undo(),
             Action::Down => self.cursor = (self.cursor + 1).min(last),
             Action::Up => self.cursor = self.cursor.saturating_sub(1),
             Action::PageDown => self.cursor = (self.cursor + self.page).min(last),
@@ -881,6 +917,15 @@ impl App {
         }
         match name {
             "" => {}
+            "toggle_trash" => self.run(Action::ToggleTrash),
+            "trash" if !self.trash => self.run(Action::Trash),
+            "restore" if self.trash => self.run(Action::Trash),
+            "trash" | "restore" => self.info("Switch views with :toggle_trash first"),
+            "undo" => self.run(Action::Undo),
+            "check" => self.maintenance(review::Task::Check),
+            "diagnostics" => self.maintenance(review::Task::Diagnostics),
+            "backup" => self.maintenance(review::Task::Backup),
+            "recover" => self.jobs.start(Job::Recover),
             "add" if rest.is_empty() => self.run(Action::Add),
             "add" | "import" => self.import_input(rest),
             "fetch" => self.fetch(),

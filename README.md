@@ -44,6 +44,9 @@ shows the main keys and `?` lists all of them.
 | `y` / `Y` | Copy the citation key / choose what to copy |
 | `x` | Preview the bibliography entry, then copy it or write it to a file |
 | `v` / `Space` | Select a range / select one reference. `y`, `Y` and `x` use the selection |
+| `d` | Move the current reference or selection to trash, or restore it from trash |
+| `T` | Switch between the library and trash |
+| `u` | Review the last action available for undo |
 | `Tab` | Show or hide details |
 | `Esc` | Clear the selection, then the search |
 | `:` | Commands such as `:sort year desc`, `:attach ~/paper.pdf` and `:export bibtex` |
@@ -167,6 +170,72 @@ not expanded and `ids` does not register extra aliases. Some formatting in field
 `note` and `series` is lost on export. Check the warnings and use `history` for the original text.
 Review imported TeX before compiling it, particularly when the bibliography came from someone else.
 
+## Recovery
+
+### Trash and undo
+
+Press `d` to review the change, then `y` to confirm or `Esc` to cancel. Trashed references retain
+their keys and files. Use `T` to find them, then `d` to restore them. From the CLI, pass one or more keys.
+
+```sh
+foli trash key1 key2
+foli restore key1 key2
+foli undo --dry-run --json
+foli undo
+```
+
+Undo survives restarts. Each trash, restore, bulk metadata update or key regeneration is one step.
+For a bulk update, pipe one JSON patch to `foli update key1 key2 --stdin`. This applies the same
+metadata to both items. Change identifiers, relations and citation keys individually.
+Scripts can pass the preview's `data.token` to `foli undo --if-action TOKEN`. A newer action or a
+conflicting edit prevents the entire undo. Single metadata edits, imports, attachment changes,
+merges and permanent removal have no undo step.
+
+To permanently remove a trashed reference, preview with `foli purge KEY --dry-run`, then use
+`foli purge KEY --confirm`. Files stay on disk unless you also request `--delete-files`. Only
+unmodified copies made by Foli and unused by other references are eligible for deletion.
+
+### Check the library
+
+Use `:diagnostics`, `:check` and `:recover` in the TUI or the following commands in a shell.
+
+- `foli diagnostics` shows storage paths, schema version, counts and pending work.
+- `foli check` inspects the database, search index, keys, exports and attachments. Changes such as
+  PDF annotations produce warnings. Missing files produce errors and may have suggested matches
+  by checksum. Use `foli attachment relink ITEM ATTACHMENT PATH` after reviewing a match.
+- `foli check --rebuild-index` rebuilds the search index and checks the library again.
+- `foli recover` retries pending automatic exports. Opening the TUI also retries them.
+
+### Back up and restore
+
+Run `:backup` or `foli backup` to create a verified snapshot in `~/.local/share/foli/backups/`.
+Choose another location with `foli backup --directory DIR` or set `directory` under `[backups]` in
+`config.toml`. Keep it outside the attachment folder, preferably on a separate disk.
+
+Each snapshot contains the database, configuration, all referenced files including linked files
+and those in trash, and a SHA-256 manifest. These directories are unencrypted and unsigned.
+Keep them private and restore only trusted snapshots. The database copies made automatically
+before schema upgrades lack attachments and cannot be used with `restore --backup`.
+
+Use the snapshot directory printed by `foli backup` (or `data.path` with `--json`). The destination
+must be new or empty. This example opens the restored library inside a subshell so your regular
+library stays active after you quit.
+
+```sh
+snapshot="/path/to/snapshot"
+restored="$HOME/foli-restored"
+foli backup --verify "$snapshot" &&
+foli restore --backup "$snapshot" --to "$restored" && (
+    unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
+    export HOME="$restored"
+    foli check && foli
+)
+```
+
+The restored home uses its own `~/Library`. Automatic exports and downloads are disabled. Review
+the saved configuration under `$restored/.config/foli/original-config/` before re-enabling any
+external paths or commands.
+
 ## Behavior worth knowing
 
 - **Global bibliography.** Each change rewrites `~/Library.bib`. Foli refuses to replace a file there
@@ -179,8 +248,7 @@ Review imported TeX before compiling it, particularly when the bibliography came
   field changes later, exports pause until you set the override again or remove it with `null`.
 - **Attachments.** A file from elsewhere is copied into `~/Library` under a name such as
   `Displayed Categories - Ahrens and Lumsdaine (2019).pdf`. A file already in that folder is linked in
-  place and keeps its name. Foli never overwrites or deletes attached files, and detaching leaves the
-  file on disk. Annotating a file is fine. After moving the folder, change `directory` below. After
+  place and keeps its name. Attaching never overwrites files. Detaching leaves the file on disk. Annotating a file is fine. After moving the folder, change `directory` below. After
   moving a single file, relink it with `l` in the files list or `foli attachment relink`.
 - **File names.** Editing a reference does not rename its files. `r` in the files list or
   `foli attachment rename` does so for copies made by Foli.
@@ -230,7 +298,8 @@ command = ["xclip", "-selection", "clipboard"]
 Change keys in `~/.config/foli/keybindings.toml`. A listed action gets exactly the given keys, and an
 empty list disables it. Press `?` to see every action. The names are `down`, `up`, `page_down`,
 `page_up`, `first`, `last`, `search`, `sort`, `reverse`, `details`, `add`, `import`, `fetch`, `edit`, `attach`, `files`,
-`open`, `copy_key`, `copy_menu`, `export`, `visual`, `toggle`, `clear`, `refresh`, `command`, `help`
+`open`, `copy_key`, `copy_menu`, `export`, `visual`, `toggle`, `trash`, `toggle_trash`, `undo`,
+`clear`, `refresh`, `command`, `help`
 and `quit`. Keys inside the editor and dialogs are fixed.
 
 ```toml

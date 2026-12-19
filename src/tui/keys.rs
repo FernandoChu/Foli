@@ -47,6 +47,9 @@ actions! {
     Import "import" ["i"] "Import DOI, arXiv or bibliography";
     Fetch "fetch" ["R"] "Review fresh provider metadata";
     Add "add" ["a"] "Add a reference";
+    Trash "trash" ["d"] "Move to trash or restore from trash";
+    ToggleTrash "toggle_trash" ["T"] "Switch between library and trash";
+    Undo "undo" ["u"] "Preview the last reversible action";
     Edit "edit" ["e"] "Edit the reference";
     Attach "attach" ["f"] "Attach a file";
     Files "files" ["F"] "List, open and manage files";
@@ -104,10 +107,14 @@ impl KeyMap {
                 return Err(Error::io(format!("cannot read {}", path.display()), &error));
             }
         };
-        toml::from_str::<File>(&text)
+        Self::parse(&text)
+            .map_err(|error| Error::config(format!("{}: {}", path.display(), error.message)))
+    }
+
+    pub(super) fn parse(text: &str) -> Result<Self> {
+        toml::from_str::<File>(text)
             .map_err(|error| Error::config(error.to_string()))
             .and_then(|file| Self::new(&file.normal))
-            .map_err(|error| Error::config(format!("{}: {}", path.display(), error.message)))
     }
 
     /// Listed actions get exactly the given keys. Defaults of other actions that clash give way.

@@ -15,7 +15,10 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/001_initial.sql"),
     include_str!("schema/002_attachments.sql"),
     include_str!("schema/003_imports.sql"),
+    include_str!("schema/004_undo.sql"),
 ];
+
+pub(crate) const CURRENT_SCHEMA: i64 = MIGRATIONS.len() as i64;
 
 /// Held for one mutation and its file finalization. The kernel releases it if the process dies.
 pub struct LibraryLock {

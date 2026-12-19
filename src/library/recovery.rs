@@ -1,0 +1,431 @@
+//! Reversible edits. Store only the fields each operation owns. Attachments,
+//! import history and aliases remain live when undoing a metadata change.
+use super::{
+    Change, Changed, Library, Outcome, finish_change, load, require_active, require_revision,
+    resolve, to_json,
+};
+use crate::db::{self, LibraryLock};
+use crate::error::{Error, Result};
+use crate::model::{Contributor, Item, ItemType, Override, Patch, TextField};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct Target {
+    pub selector: String,
+    pub revision: Option<i64>,
+}
+impl Target {
+    pub fn new(selector: &str, revision: Option<i64>) -> Self {
+        Self {
+            selector: selector.into(),
+            revision,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Metadata {
+    item_type: ItemType,
+    issued: Option<String>,
+    year: Option<i32>,
+    text: BTreeMap<TextField, Option<String>>,
+    contributors: Vec<Contributor>,
+    overrides: BTreeMap<TextField, Override>,
+    extra: Map<String, Value>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Previous {
+    revision: i64,
+    key: String,
+    deleted_at: Option<String>,
+    metadata: Option<Metadata>,
+}
+
+pub(super) struct Undo {
+    action: &'static str,
+    records: Vec<(String, Previous)>,
+}
+
+impl Undo {
+    pub(super) fn new(action: &'static str) -> Self {
+        Self {
+            action,
+            records: vec![],
+        }
+    }
+    pub(super) fn push(&mut self, item: &Item) {
+        let metadata = (self.action == "update").then(|| Metadata {
+            item_type: item.item_type,
+            issued: item.issued.clone(),
+            year: item.year,
+            text: item.text.clone(),
+            contributors: item.contributors.clone(),
+            overrides: item.overrides.clone(),
+            extra: item.extra.clone(),
+        });
+        self.records.push((
+            item.id.clone(),
+            Previous {
+                revision: item.revision,
+                key: item.key.clone(),
+                deleted_at: item.deleted_at.clone(),
+                metadata,
+            },
+        ));
+    }
+    pub(super) fn record(self, db: &Connection) -> Result<()> {
+        if self.records.is_empty() {
+            return Ok(());
+        }
+        db.execute(
+            "INSERT INTO undo_log(token,action,created_at) VALUES (?1,?2,?3)",
+            params![Uuid::new_v4().to_string(), self.action, db::now(db)?],
+        )?;
+        let step = db.last_insert_rowid();
+        for (id, before) in self.records {
+            db.execute("INSERT INTO undo_records(step,item_id,expected_revision,previous) VALUES(?1,?2,?3,?4)",
+                params![step,id,before.revision+1,to_json(&before)?])?;
+        }
+        Ok(())
+    }
+}
+
+/// A merge or purge must not leave a partially undoable batch.
+pub(super) fn forget(db: &Connection, id: &str) -> Result<()> {
+    db.execute(
+        "DELETE FROM undo_log WHERE seq IN (SELECT step FROM undo_records WHERE item_id=?1)",
+        [id],
+    )?;
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Clone)]
+pub struct Step {
+    pub token: String,
+    pub action: String,
+    pub created_at: String,
+    pub keys: Vec<String>,
+}
+
+fn latest(db: &Connection) -> Result<(i64, Step)> {
+    let (seq, mut step) = db
+        .query_row(
+            "SELECT seq,token,action,created_at FROM undo_log ORDER BY seq DESC LIMIT 1",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    Step {
+                        token: r.get(1)?,
+                        action: r.get(2)?,
+                        created_at: r.get(3)?,
+                        keys: vec![],
+                    },
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| Error::conflict("nothing_to_undo", "There is no reversible action"))?;
+    step.keys = db::rows(
+        db,
+        "SELECT k.key FROM undo_records r JOIN citation_keys k ON k.item_id=r.item_id
+        WHERE r.step=?1 AND k.is_primary=1 ORDER BY r.rowid",
+        [seq],
+        |r| r.get(0),
+    )?;
+    Ok((seq, step))
+}
+
+impl Library {
+    pub fn latest_undo(&self) -> Result<Step> {
+        let snapshot = self.connection.unchecked_transaction()?;
+        Ok(latest(&snapshot)?.1)
+    }
+
+    pub fn undo(&mut self, token: Option<&str>, dry_run: bool) -> Result<Outcome<Step>> {
+        self.mutate(dry_run, |db| {
+            let (seq, step) = latest(db)?;
+            if token.is_some_and(|t| t != step.token) {
+                return Err(Error::conflict(
+                    "undo_changed",
+                    "A newer action changed the undo history. Preview again.",
+                ));
+            }
+            let mut result = Change {
+                value: step,
+                touched: vec![],
+                warnings: vec![],
+            };
+            let records = db::rows(
+                db,
+                "SELECT item_id, expected_revision, previous
+                 FROM undo_records WHERE step=?1 ORDER BY rowid",
+                [seq],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
+            )?;
+            for (id, expected, json) in records {
+                let current = load(db, &id)?;
+                require_revision(&current, Some(expected))?;
+                let old: Previous =
+                    serde_json::from_str(&json).map_err(|_| Error::invalid("invalid undo data"))?;
+                let mut item = current.clone();
+                item.deleted_at = old.deleted_at;
+                if let Some(metadata) = old.metadata {
+                    item.item_type = metadata.item_type;
+                    item.issued = metadata.issued;
+                    item.year = metadata.year;
+                    item.text = metadata.text;
+                    item.contributors = metadata.contributors;
+                    item.overrides = metadata.overrides;
+                    item.extra = metadata.extra;
+                }
+                let change = finish_change(db, &current, item, &old.key, vec![])?;
+                // Undo creates a new revision. Only advance an unbroken chain.
+                db.execute(
+                    "UPDATE undo_records SET expected_revision=?1
+                     WHERE item_id=?2 AND expected_revision=?3
+                       AND step=(SELECT max(step) FROM undo_records
+                                 WHERE item_id=?2 AND step<?4)",
+                    params![change.value.item.revision, id, old.revision, seq],
+                )?;
+                result.touched.extend(change.touched);
+                result.warnings.extend(change.warnings);
+            }
+            db.execute("DELETE FROM undo_log WHERE seq=?1", [seq])?;
+            Ok(result)
+        })
+    }
+
+    pub fn trash_many(
+        &mut self,
+        targets: &[Target],
+        trash: bool,
+        dry_run: bool,
+    ) -> Result<Outcome<Vec<Changed>>> {
+        self.edit_many(
+            targets,
+            if trash { "trash" } else { "restore" },
+            dry_run,
+            |db, item| {
+                if item.deleted_at.is_some() != trash {
+                    item.deleted_at = if trash { Some(db::now(db)?) } else { None };
+                }
+                Ok(())
+            },
+        )
+    }
+
+    pub fn update_many(
+        &mut self,
+        targets: &[Target],
+        patch: &Patch,
+        dry_run: bool,
+    ) -> Result<Outcome<Vec<Changed>>> {
+        if patch.identifiers.is_some() || patch.relations.is_some() || patch.key.is_some() {
+            return Err(Error::invalid(
+                "Change identifiers, relations or a specific citation key on one reference at a time",
+            ));
+        }
+        self.edit_many(targets, "update", dry_run, |_, item| {
+            require_active(item)?;
+            item.apply(patch)
+        })
+    }
+
+    fn edit_many(
+        &mut self,
+        targets: &[Target],
+        action: &'static str,
+        dry_run: bool,
+        edit: impl Fn(&Connection, &mut Item) -> Result<()>,
+    ) -> Result<Outcome<Vec<Changed>>> {
+        if targets.is_empty() {
+            return Err(Error::invalid("select at least one reference"));
+        }
+        self.mutate(dry_run, |db| {
+            let mut result = Change {
+                value: vec![],
+                touched: vec![],
+                warnings: vec![],
+            };
+            let mut undo = Undo::new(action);
+            let mut seen = BTreeSet::new();
+            for target in targets {
+                let id = resolve(db, &target.selector)?;
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                let before = load(db, &id)?;
+                require_revision(&before, target.revision)?;
+                let mut item = before.clone();
+                edit(db, &mut item)?;
+                let change = finish_change(db, &before, item, &before.key, vec![])?;
+                if change.value.changed {
+                    undo.push(&before)
+                }
+                result.touched.extend(change.touched);
+                result.warnings.extend(change.warnings);
+                result.value.push(change.value);
+            }
+            undo.record(db)?;
+            Ok(result)
+        })
+    }
+
+    pub fn has_pending_exports(&self) -> Result<bool> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pending_work WHERE job_type='export')",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Recovery only runs already queued destinations, never a new or disabled one.
+    pub fn recover(&self) -> Result<super::ExportReport> {
+        let _lock = LibraryLock::acquire(&self.paths, self.config.lock_timeout())?;
+        self.run_exports(&self.automatic_targets()?, false)
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Purged {
+    pub id: String,
+    pub key: String,
+    pub kept: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+fn removable(
+    db: &Connection,
+    root: &std::path::Path,
+    file: &crate::model::Attachment,
+    owner: &str,
+) -> bool {
+    use crate::model::Origin;
+    if file.origin == Origin::Linked {
+        return false;
+    }
+    let shared = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM attachments WHERE path=?1 AND item_id<>?2)",
+        params![file.path, owner],
+        |r| r.get::<_, bool>(0),
+    );
+    if shared != Ok(false) {
+        return false;
+    }
+    let Ok(path) = super::check::regular(root, &file.path, false) else {
+        return false;
+    };
+    // A different relative name may be a symbolic link to this copy.
+    let Ok(canonical) = path.canonicalize() else {
+        return false;
+    };
+    let Ok(other_paths) = db::rows(
+        db,
+        "SELECT DISTINCT path FROM attachments WHERE path<>?1",
+        [&file.path],
+        |r| r.get::<_, String>(0),
+    ) else {
+        return false;
+    };
+    if other_paths
+        .iter()
+        .any(|name| root.join(name).canonicalize().is_ok_and(|p| p == canonical))
+    {
+        return false;
+    }
+    std::fs::File::open(path)
+        .and_then(|f| crate::attachments::digest(f, std::io::sink()))
+        .is_ok_and(|digest| digest == file.sha256)
+}
+
+impl Library {
+    /// The caller must confirm the reference and explicitly opt in to file removal.
+    pub fn purge(
+        &mut self,
+        target: &Target,
+        delete_files: bool,
+        dry_run: bool,
+    ) -> Result<Outcome<Purged>> {
+        let root = self.attachment_dir()?;
+        let mut candidates = vec![];
+        let mut result = self.mutate(dry_run, |db| {
+            let id = resolve(db, &target.selector)?;
+            let item = load(db, &id)?;
+            require_revision(&item, target.revision)?;
+            if item.deleted_at.is_none() {
+                return Err(Error::conflict(
+                    "not_trashed",
+                    "Only trashed references can be purged",
+                ));
+            }
+            let mut value = Purged {
+                id: id.clone(),
+                key: item.key,
+                kept: vec![],
+                removed: vec![],
+            };
+            for file in item.attachments {
+                if delete_files && removable(db, &root, &file, &id) {
+                    candidates.push(file);
+                } else {
+                    value.kept.push(file.path)
+                }
+            }
+            forget(db, &id)?;
+            db.execute(
+                "UPDATE items SET revision=revision+1,updated_at=?2 WHERE id IN
+               (SELECT source_id FROM item_relations WHERE target_id=?1)",
+                params![id, db::now(db)?],
+            )?;
+            db.execute(
+                "DELETE FROM items_fts WHERE rowid=(SELECT seq FROM items WHERE id=?1)",
+                [&id],
+            )?;
+            db.execute("DELETE FROM merged_items WHERE item_id=?1", [&id])?;
+            db.execute("DELETE FROM citation_keys WHERE item_id=?1", [&id])?;
+            db.execute("DELETE FROM items WHERE id=?1", [&id])?;
+            Ok(Change {
+                value,
+                touched: vec![id],
+                warnings: vec![],
+            })
+        })?;
+        // Never unlink before commit. Recheck sharing and annotations after
+        // acquiring the writer lock again. A crash can only leave extra files.
+        if !candidates.is_empty() {
+            let lock =
+                (!dry_run).then(|| LibraryLock::acquire(&self.paths, self.config.lock_timeout()));
+            for file in candidates {
+                if dry_run
+                    || (matches!(lock, Some(Ok(_)))
+                        && removable(&self.connection, &root, &file, "")
+                        && std::fs::remove_file(root.join(&file.path)).is_ok())
+                {
+                    result.value.removed.push(file.path);
+                } else {
+                    result.value.kept.push(file.path);
+                    result.export_error.get_or_insert_with(|| {
+                        Error::new(
+                            crate::error::Kind::Partial,
+                            "file_kept",
+                            "Reference purged. Could not safely remove every requested copy.",
+                        )
+                    });
+                }
+            }
+        }
+        Ok(result)
+    }
+}

@@ -767,7 +767,7 @@ fn mtime_ns(metadata: &fs::Metadata) -> i64 {
         .saturating_add(metadata.mtime_nsec())
 }
 
-fn digest(mut reader: impl Read, mut writer: impl Write) -> io::Result<String> {
+pub(crate) fn digest(mut reader: impl Read, mut writer: impl Write) -> io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buffer = vec![0; 1 << 16];
     loop {
