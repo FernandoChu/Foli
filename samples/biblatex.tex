@@ -1,0 +1,16 @@
+% Compiled by tests/tex.rs against the automatic bibliography, copied to references.bib.
+\documentclass{article}
+\usepackage[utf8]{inputenc}
+\usepackage[backend=biber]{biblatex}
+\addbibresource{references.bib}
+\begin{document}
+Two authors \cite{ahrensDisplayedCategories2019}, an organization \cite{hottbook},
+math and acronyms \cite{sampleMath}, special characters \cite{sampleEscapes},
+a particle \cite{vandermaatenVisualizing2008}, a suffix \cite{kingStride1958},
+accents \cite{sampleAccents} and no date \cite{sampleUndated}.
+
+% The test renames godelUber1931, so one citation uses the new key and one the alias.
+A renamed key \cite{goedel1931} and its alias \cite{godelUber1931}.
+
+\printbibliography
+\end{document}

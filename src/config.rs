@@ -1,0 +1,195 @@
+//! XDG locations and `config.toml`.
+
+use std::ffi::OsString;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use clap::ValueEnum;
+use serde::Deserialize;
+
+use crate::error::{Error, Kind, Result};
+
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub home: PathBuf,
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+impl Paths {
+    pub fn from_env() -> Result<Self> {
+        Self::resolve(|name| std::env::var_os(name))
+    }
+
+    /// The XDG specification says to ignore relative paths.
+    pub fn resolve(get: impl Fn(&str) -> Option<OsString>) -> Result<Self> {
+        let absolute = |name: &str| {
+            get(name)
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+        };
+        let home = absolute("HOME").ok_or_else(|| {
+            Error::new(
+                Kind::Failure,
+                "no_home",
+                "HOME must be set to an absolute path",
+            )
+        })?;
+        Ok(Self {
+            config_dir: absolute("XDG_CONFIG_HOME")
+                .unwrap_or_else(|| home.join(".config"))
+                .join("foli"),
+            data_dir: absolute("XDG_DATA_HOME")
+                .unwrap_or_else(|| home.join(".local/share"))
+                .join("foli"),
+            home,
+        })
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.data_dir.join("library.sqlite3")
+    }
+
+    pub fn lock_file(&self) -> PathBuf {
+        self.data_dir.join("library.lock")
+    }
+
+    pub fn backups(&self) -> PathBuf {
+        self.data_dir.join("backups")
+    }
+
+    /// Expand `~/` in a configured path. Relative paths would depend on the working directory.
+    pub fn expand(&self, path: &str) -> Result<PathBuf> {
+        if let Some(rest) = path.strip_prefix("~/") {
+            return Ok(self.home.join(rest));
+        }
+        let path = Path::new(path);
+        if path.is_absolute() {
+            Ok(path.to_path_buf())
+        } else {
+            Err(Error::config(format!(
+                "'{}' must be absolute or start with ~/",
+                path.display()
+            )))
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Format {
+    Biblatex,
+    Bibtex,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Scope {
+    #[default]
+    All,
+}
+
+/// Unknown top-level sections are ignored: later milestones add more of them.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub lock_timeout_ms: u64,
+    pub citekeys: Citekeys,
+    pub exports: Vec<ExportProfile>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Citekeys {
+    pub formula: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportProfile {
+    #[serde(default)]
+    pub scope: Scope,
+    pub format: Format,
+    pub path: String,
+    #[serde(default = "enabled")]
+    pub automatic: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            lock_timeout_ms: 5000,
+            citekeys: Citekeys::default(),
+            exports: vec![ExportProfile {
+                scope: Scope::All,
+                format: Format::Biblatex,
+                path: "~/Library.bib".into(),
+                automatic: true,
+            }],
+        }
+    }
+}
+
+impl Default for Citekeys {
+    fn default() -> Self {
+        Self {
+            formula: "auth.lower + shorttitle(3,3) + year".into(),
+        }
+    }
+}
+
+impl Config {
+    /// Defaults apply when the file does not exist.
+    pub fn load(paths: &Paths) -> Result<Self> {
+        let path = paths.config_dir.join("config.toml");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Self::default()),
+            Err(error) => {
+                return Err(Error::io(format!("cannot read {}", path.display()), &error));
+            }
+        };
+        toml::from_str(&text).map_err(|error| Error::config(format!("{}: {error}", path.display())))
+    }
+
+    pub fn lock_timeout(&self) -> Duration {
+        Duration::from_millis(self.lock_timeout_ms)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xdg_variables_override_home_and_relative_ones_are_ignored() {
+        let paths = Paths::resolve(|name| match name {
+            "HOME" => Some("/home/ada".into()),
+            "XDG_CONFIG_HOME" => Some("/cfg".into()),
+            "XDG_DATA_HOME" => Some("relative".into()),
+            _ => None,
+        })
+        .unwrap();
+        assert_eq!(paths.config_dir, Path::new("/cfg/foli"));
+        assert_eq!(paths.data_dir, Path::new("/home/ada/.local/share/foli"));
+        assert_eq!(
+            paths.expand("~/Library.bib").unwrap(),
+            Path::new("/home/ada/Library.bib")
+        );
+        assert!(paths.expand("Library.bib").is_err());
+        assert!(Paths::resolve(|_| None).is_err());
+    }
+
+    #[test]
+    fn partial_configuration_keeps_defaults() {
+        let config: Config = toml::from_str("[citekeys]\nformula = \"auth\"").unwrap();
+        assert_eq!(config.citekeys.formula, "auth");
+        assert_eq!(config.exports.len(), 1);
+        assert!(toml::from_str::<Config>("[citekeys]\nformla = \"auth\"").is_err());
+    }
+}

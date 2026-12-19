@@ -1,0 +1,100 @@
+[
+  {
+    "type": "journal_article",
+    "title": "Displayed Categories",
+    "contributors": [
+      {"given": "Benedikt", "family": "Ahrens"},
+      {"given": "Peter LeFanu", "family": "Lumsdaine"}
+    ],
+    "issued": "2019-03",
+    "container_title": "Logical Methods in Computer Science",
+    "volume": "15",
+    "issue": "1",
+    "identifiers": [
+      {"scheme": "doi", "value": "10.23638/LMCS-15(1:20)2019"},
+      {"scheme": "arxiv", "value": "1705.04296"}
+    ]
+  },
+  {
+    "type": "book",
+    "key": "hottbook",
+    "title": "Homotopy Type Theory: Univalent Foundations of Mathematics",
+    "overrides": {"title": "Homotopy Type Theory: {Univalent Foundations} of Mathematics"},
+    "contributors": [{"literal": "The Univalent Foundations Program"}],
+    "year": 2013,
+    "publisher": "Institute for Advanced Study"
+  },
+  {
+    "type": "preprint",
+    "key": "sampleMath",
+    "title": "An ∞-Categorical Approach to DNA and RNA",
+    "overrides": {"title": "An $\\infty$-Categorical Approach to {DNA} and {RNA}"},
+    "contributors": [{"given": "Ada", "family": "Example"}],
+    "year": 2021,
+    "extra": {"note": "Invented sample: explicit math and protected acronyms"}
+  },
+  {
+    "type": "conference_paper",
+    "key": "sampleEscapes",
+    "title": "100% of Cost_Benefit & #Hashes in {Δ → ∞}, ~$5",
+    "contributors": [{"given": "Bob", "family": "Example"}],
+    "year": 2020,
+    "container_title": "Proceedings of Samples & Examples",
+    "pages": "1–10",
+    "extra": {"note": "Invented sample: TeX special characters"}
+  },
+  {
+    "type": "journal_article",
+    "key": "vandermaatenVisualizing2008",
+    "title": "Visualizing Data using t-SNE",
+    "overrides": {"title": "Visualizing Data using {t-SNE}"},
+    "contributors": [
+      {"given": "Laurens", "particle": "van der", "family": "Maaten"},
+      {"given": "Geoffrey", "family": "Hinton"}
+    ],
+    "year": 2008,
+    "container_title": "Journal of Machine Learning Research",
+    "volume": "9"
+  },
+  {
+    "type": "book",
+    "key": "kingStride1958",
+    "title": "Stride Toward Freedom",
+    "contributors": [{"given": "Martin Luther", "family": "King", "suffix": "Jr."}],
+    "year": 1958,
+    "publisher": "Harper & Brothers"
+  },
+  {
+    "type": "journal_article",
+    "key": "godelUber1931",
+    "title": "Über formal unentscheidbare Sätze der Principia Mathematica und verwandter Systeme I",
+    "contributors": [{"given": "Kurt", "family": "Gödel"}],
+    "year": 1931,
+    "container_title": "Monatshefte für Mathematik und Physik",
+    "volume": "38",
+    "pages": "173–198",
+    "language": "de"
+  },
+  {
+    "type": "chapter",
+    "key": "sampleAccents",
+    "title": "Łódź, Malmö and São Paulo",
+    "contributors": [
+      {"given": "Søren", "family": "Dvořák"},
+      {"given": "José", "family": "Ortega y Gasset"},
+      {"role": "editor", "given": "Zoë", "family": "Núñez"}
+    ],
+    "year": 1999,
+    "container_title": "Accents in Practice",
+    "publisher": "Sample Press",
+    "extra": {"note": "Invented sample: accented names"}
+  },
+  {
+    "type": "thesis",
+    "key": "sampleUndated",
+    "title": "An Undated Thesis",
+    "contributors": [{"given": "Carol", "family": "Example"}],
+    "publisher": "University of Examples",
+    "extra": {"thesis_type": "phd"}
+  }
+]
