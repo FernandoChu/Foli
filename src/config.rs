@@ -1,5 +1,6 @@
 //! XDG locations and `config.toml`.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ pub struct Paths {
     pub home: PathBuf,
     pub config_dir: PathBuf,
     pub data_dir: PathBuf,
+    pub state_dir: PathBuf,
 }
 
 impl Paths {
@@ -42,6 +44,9 @@ impl Paths {
                 .join("foli"),
             data_dir: absolute("XDG_DATA_HOME")
                 .unwrap_or_else(|| home.join(".local/share"))
+                .join("foli"),
+            state_dir: absolute("XDG_STATE_HOME")
+                .unwrap_or_else(|| home.join(".local/state"))
                 .join("foli"),
             home,
         })
@@ -97,6 +102,43 @@ pub struct Config {
     pub lock_timeout_ms: u64,
     pub citekeys: Citekeys,
     pub exports: Vec<ExportProfile>,
+    pub attachments: Attachments,
+    /// Commands by lowercase file extension, plus `default`.
+    pub viewers: BTreeMap<String, CommandLine>,
+    pub clipboard: Clipboard,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Attachments {
+    pub directory: String,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Clipboard {
+    /// Receives the text on standard input. Platform tools are tried when absent.
+    pub command: Option<CommandLine>,
+    /// Citation copied from the TUI; `{keys}` stands for the comma-separated keys.
+    pub citation: String,
+}
+
+/// A program on its own, or a program with arguments. No shell is involved.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum CommandLine {
+    Program(String),
+    Words(Vec<String>),
+}
+
+impl CommandLine {
+    pub fn words(&self) -> Vec<String> {
+        match self {
+            Self::Program(program) => vec![program.clone()],
+            Self::Words(words) => words.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -131,6 +173,27 @@ impl Default for Config {
                 path: "~/Library.bib".into(),
                 automatic: true,
             }],
+            attachments: Attachments::default(),
+            viewers: BTreeMap::new(),
+            clipboard: Clipboard::default(),
+        }
+    }
+}
+
+impl Default for Attachments {
+    fn default() -> Self {
+        Self {
+            directory: "~/Library".into(),
+            filename: "{title} - {authors} ({year})".into(),
+        }
+    }
+}
+
+impl Default for Clipboard {
+    fn default() -> Self {
+        Self {
+            command: None,
+            citation: "\\cite{{keys}}".into(),
         }
     }
 }
@@ -191,5 +254,18 @@ mod tests {
         assert_eq!(config.citekeys.formula, "auth");
         assert_eq!(config.exports.len(), 1);
         assert!(toml::from_str::<Config>("[citekeys]\nformla = \"auth\"").is_err());
+    }
+
+    #[test]
+    fn commands_are_a_program_or_a_list_of_words() {
+        let config: Config = toml::from_str(
+            "[viewers]\npdf = \"zathura\"\ndefault = [\"open with\", \"{path}\"]\n[clipboard]\ncommand = [\"xclip\", \"-i\"]",
+        )
+        .unwrap();
+        assert_eq!(config.viewers["pdf"].words(), ["zathura"]);
+        assert_eq!(config.viewers["default"].words(), ["open with", "{path}"]);
+        assert_eq!(config.clipboard.command.unwrap().words(), ["xclip", "-i"]);
+        assert_eq!(config.clipboard.citation, "\\cite{{keys}}");
+        assert_eq!(config.attachments.directory, "~/Library");
     }
 }

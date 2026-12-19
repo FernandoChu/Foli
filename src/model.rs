@@ -93,6 +93,31 @@ text_enum!(Scheme {
     Pmid => "pmid",
 });
 
+// How a file came to be in the attachment directory. Foli only ever renames copies.
+text_enum!(Origin {
+    Copied => "copied",
+    Linked => "linked",
+    Downloaded => "downloaded",
+});
+
+/// A file belonging to an item. `size`, `mtime_ns` and `sha256` describe the contents when Foli
+/// last looked; the file may have been annotated since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Attachment {
+    pub id: String,
+    pub original_name: String,
+    /// Relative to the configured attachment directory.
+    pub path: String,
+    pub origin: Origin,
+    pub media_type: String,
+    pub label: Option<String>,
+    pub primary: bool,
+    pub size: i64,
+    pub mtime_ns: i64,
+    pub sha256: String,
+    pub created_at: String,
+}
+
 fn author_role() -> Role {
     Role::Author
 }
@@ -215,6 +240,8 @@ pub struct Item {
     pub relations: Vec<Relation>,
     pub overrides: BTreeMap<TextField, Override>,
     pub extra: Map<String, Value>,
+    /// Read-only here: attachment operations store these, not `save`.
+    pub attachments: Vec<Attachment>,
     pub created_at: String,
     pub updated_at: String,
     pub deleted_at: Option<String>,
@@ -236,6 +263,7 @@ impl Item {
             relations: Vec::new(),
             overrides: BTreeMap::new(),
             extra: Map::new(),
+            attachments: Vec::new(),
             created_at: now.clone(),
             updated_at: now,
             deleted_at: None,

@@ -1,0 +1,286 @@
+//! Work that must not block the input loop. Each job runs on its own thread with its own
+//! library connection; the library lock puts the writes in order.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use super::app::AttachForm;
+use crate::attachments::{AttachOptions, Attached};
+use crate::bib::Rendered;
+use crate::config::{Config, Format, Paths};
+use crate::error::{Error, Kind, Result};
+use crate::library::{Library, Outcome};
+use crate::model::Patch;
+use crate::{fsutil, launch};
+
+#[derive(Debug)]
+pub enum Job {
+    Add(Patch),
+    Update {
+        id: String,
+        revision: i64,
+        patch: Patch,
+    },
+    Attach {
+        form: Box<AttachForm>,
+        path: PathBuf,
+    },
+    File {
+        item: String,
+        attachment: String,
+        change: FileChange,
+    },
+    Open(PathBuf),
+    Copy {
+        text: String,
+        what: String,
+    },
+    CopyEntries {
+        ids: Vec<String>,
+        format: Format,
+    },
+    Render {
+        request: u64,
+        ids: Vec<String>,
+        format: Format,
+    },
+    WriteExport {
+        path: PathBuf,
+        text: String,
+        force: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileChange {
+    Primary,
+    Rename,
+    Detach,
+}
+
+/// A finished change. `problem` reports something that needs attention although it was saved.
+#[derive(Debug)]
+pub struct Report {
+    pub id: String,
+    pub message: String,
+    pub problem: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum Done {
+    /// `created` is false when an identifier already belongs to another reference.
+    Saved {
+        created: bool,
+        result: Result<Report>,
+    },
+    Attached {
+        form: Box<AttachForm>,
+        result: Result<Report>,
+    },
+    FileChanged(Result<Report>),
+    Rendered {
+        request: u64,
+        result: Result<Rendered>,
+    },
+    ExportWritten(Result<String>),
+    /// Opening and copying.
+    Finished(Result<String>),
+    Crashed,
+}
+
+pub struct Jobs {
+    paths: Paths,
+    config: Config,
+    sender: Sender<Done>,
+    receiver: Receiver<Done>,
+    threads: Vec<JoinHandle<()>>,
+    /// Jobs whose result has not been received yet.
+    pending: usize,
+}
+
+impl Jobs {
+    pub fn new(paths: Paths, config: Config) -> Self {
+        let (sender, receiver) = channel();
+        Self {
+            paths,
+            config,
+            sender,
+            receiver,
+            threads: Vec::new(),
+            pending: 0,
+        }
+    }
+
+    pub fn start(&mut self, job: Job) {
+        let (paths, config) = (self.paths.clone(), self.config.clone());
+        let sender = self.sender.clone();
+        self.threads.retain(|thread| !thread.is_finished());
+        self.pending += 1;
+        self.threads.push(std::thread::spawn(move || {
+            let done = catch_unwind(AssertUnwindSafe(|| run(job, paths, config)));
+            let _ = sender.send(done.unwrap_or(Done::Crashed));
+        }));
+    }
+
+    pub fn pending(&self) -> usize {
+        self.pending
+    }
+
+    pub fn poll(&mut self) -> Option<Done> {
+        let done = self.receiver.try_recv().ok()?;
+        self.pending -= 1;
+        Some(done)
+    }
+
+    pub fn wait(&mut self, limit: Duration) -> Option<Done> {
+        if self.pending == 0 {
+            return None;
+        }
+        let done = self.receiver.recv_timeout(limit).ok()?;
+        self.pending -= 1;
+        Some(done)
+    }
+}
+
+fn run(job: Job, paths: Paths, config: Config) -> Done {
+    let open = |write: bool| Library::open(paths.clone(), config.clone(), write);
+    match job {
+        Job::Add(patch) => {
+            let result = open(true).and_then(|mut library| library.add(&patch, false));
+            let created = result
+                .as_ref()
+                .map_or(true, |outcome| outcome.value.created);
+            let result = result.map(|outcome| {
+                let item = &outcome.value.item;
+                let message = if created {
+                    format!("Added {}", item.key)
+                } else {
+                    format!(
+                        "Not saved: {} already has one of these identifiers",
+                        item.key
+                    )
+                };
+                report(item.id.clone(), message, &outcome)
+            });
+            Done::Saved { created, result }
+        }
+        Job::Update {
+            id,
+            revision,
+            patch,
+        } => {
+            let result = open(true)
+                .and_then(|mut library| library.update(&id, &patch, Some(revision), false))
+                .map(|outcome| {
+                    let item = &outcome.value.item;
+                    let message = format!("Saved {}", item.key);
+                    report(item.id.clone(), message, &outcome)
+                });
+            Done::Saved {
+                created: true,
+                result,
+            }
+        }
+        Job::Attach { form, path } => {
+            let result = open(true).and_then(|mut library| {
+                let outcome = match &form.relink {
+                    Some(attachment) => library.relink(&form.item, attachment, &path, None, false),
+                    None => {
+                        let options = AttachOptions {
+                            label: Some(form.label.text().to_string()),
+                            primary: form.primary,
+                            ..AttachOptions::default()
+                        };
+                        library.attach(&form.item, &path, &options)
+                    }
+                }?;
+                let verb = match (&form.relink, outcome.value.changed) {
+                    (Some(_), _) => "Relinked",
+                    (None, true) => "Attached",
+                    (None, false) => "Already attached:",
+                };
+                Ok(file_report(verb, &outcome))
+            });
+            Done::Attached { form, result }
+        }
+        Job::File {
+            item,
+            attachment,
+            change,
+        } => Done::FileChanged(open(true).and_then(|mut library| {
+            let (verb, outcome) = match change {
+                FileChange::Primary => (
+                    "Primary file:",
+                    library.set_attachment(&item, &attachment, true, None, None, false)?,
+                ),
+                FileChange::Rename => (
+                    "Renamed to",
+                    library.rename_attachment(&item, &attachment, None, false)?,
+                ),
+                FileChange::Detach => (
+                    "Detached, file kept:",
+                    library.detach(&item, &attachment, None, false)?,
+                ),
+            };
+            Ok(file_report(verb, &outcome))
+        })),
+        Job::Open(path) => Done::Finished(
+            launch::open_file(&config, &paths, &path)
+                .map(|()| format!("Opened {}", path.display())),
+        ),
+        Job::Copy { text, what } => {
+            Done::Finished(launch::copy(&config, &paths, &text).map(|()| format!("Copied {what}")))
+        }
+        Job::CopyEntries { ids, format } => Done::Finished(
+            open(false)
+                .and_then(|library| library.export(&ids, format))
+                .and_then(|rendered| launch::copy(&config, &paths, &rendered.text))
+                .map(|()| format!("Copied {} bibliography entries", ids.len())),
+        ),
+        Job::Render {
+            request,
+            ids,
+            format,
+        } => Done::Rendered {
+            request,
+            result: open(false).and_then(|library| library.export(&ids, format)),
+        },
+        Job::WriteExport { path, text, force } => Done::ExportWritten(
+            fsutil::save_export(&paths, &path, &text, force)
+                .map(|()| format!("Wrote {}", path.display())),
+        ),
+    }
+}
+
+fn report<T>(id: String, message: String, outcome: &Outcome<T>) -> Report {
+    let mut problems: Vec<&str> = outcome
+        .warnings
+        .iter()
+        .map(|warning| warning.message.as_str())
+        .collect();
+    if let Some(error) = &outcome.export_error {
+        problems.insert(0, &error.message);
+    }
+    Report {
+        id,
+        message,
+        problem: (!problems.is_empty()).then(|| problems.join("; ")),
+    }
+}
+
+fn file_report(verb: &str, outcome: &Outcome<Attached>) -> Report {
+    let value = &outcome.value;
+    let message = format!("{verb} {}", value.attachment.path);
+    report(value.item.id.clone(), message, outcome)
+}
+
+pub fn crashed() -> Error {
+    Error::new(
+        Kind::Failure,
+        "internal_error",
+        "a background task failed unexpectedly; check the library before retrying",
+    )
+}

@@ -6,13 +6,13 @@ use clap::ValueEnum;
 use deunicode::deunicode;
 use rusqlite::types::Value;
 use rusqlite::{Connection, params_from_iter};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::db;
 use crate::error::{Error, Result};
 use crate::model::{ItemType, Scheme, normalize_identifier};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Sort {
     #[default]
@@ -21,6 +21,26 @@ pub enum Sort {
     Year,
     Key,
     Added,
+}
+
+impl Sort {
+    pub const ALL: [Self; 5] = [
+        Self::Title,
+        Self::Author,
+        Self::Year,
+        Self::Key,
+        Self::Added,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Author => "author",
+            Self::Year => "year",
+            Self::Key => "key",
+            Self::Added => "added",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -148,6 +168,22 @@ impl Filter {
                  AND substr(lower(a.key), 1, length(?)) = lower(?))",
                 [text.to_string().into(), text.to_string().into()],
             ),
+            "has" => {
+                let media_type = match text.to_lowercase().as_str() {
+                    "pdf" => "application/pdf",
+                    "file" => "%",
+                    _ => {
+                        return Err(Error::invalid(format!(
+                            "unknown filter 'has:{text}'; use has:pdf or has:file"
+                        )));
+                    }
+                };
+                self.push(
+                    "EXISTS (SELECT 1 FROM attachments f WHERE f.item_id = i.id
+                     AND f.media_type LIKE ?)",
+                    [media_type.to_string().into()],
+                );
+            }
             "type" => {
                 let item_type = ItemType::parse(text).ok_or_else(|| {
                     let known: Vec<&str> = ItemType::ALL.iter().map(|t| t.as_str()).collect();
@@ -229,7 +265,7 @@ struct Term {
 }
 
 fn is_field(word: &str) -> bool {
-    // `has`, `tag` and `is` are planned; rejecting them beats silently searching for the text.
+    // `tag` and `is` are planned; rejecting them beats silently searching for the text.
     const FIELDS: &[&str] = &["title", "author", "year", "key", "type", "has", "tag", "is"];
     FIELDS.contains(&word) || Scheme::parse(word).is_some()
 }
@@ -300,7 +336,8 @@ mod tests {
             "year:abc",
             "year:..",
             "title:",
-            "has:pdf",
+            "has:epub",
+            "tag:thesis",
             "type:novel",
             "doi:nope",
         ] {

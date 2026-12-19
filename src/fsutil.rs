@@ -48,6 +48,17 @@ pub fn export_path(paths: &Paths, path: &Path) -> Result<std::path::PathBuf> {
     Ok(dest)
 }
 
+/// Write a manual export, replacing an existing file only with `force`.
+pub fn save_export(paths: &Paths, path: &Path, text: &str, force: bool) -> Result<()> {
+    if !force && path.symlink_metadata().is_ok() {
+        return Err(Error::conflict(
+            "file_exists",
+            format!("{} exists; pass --force to replace it", path.display()),
+        ));
+    }
+    write_atomic(&export_path(paths, path)?, text.as_bytes(), force)
+}
+
 /// Write beside the destination, sync, then publish the whole file in one operation.
 pub fn write_atomic(path: &Path, contents: &[u8], replace: bool) -> Result<()> {
     let parent = path

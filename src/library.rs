@@ -18,13 +18,15 @@ use crate::config::{Config, Format, Paths};
 use crate::db::{self, LibraryLock};
 use crate::error::{Error, Kind, Result, Warning};
 use crate::fsutil::{self, MANAGED_HEADER};
-use crate::model::{Contributor, Identifier, Item, Override, Patch, Relation, TextField};
+use crate::model::{
+    Attachment, Contributor, Identifier, Item, ItemType, Override, Patch, Relation, TextField,
+};
 use crate::search;
 
 pub struct Library {
-    connection: Connection,
-    paths: Paths,
-    config: Config,
+    pub(crate) connection: Connection,
+    pub(crate) paths: Paths,
+    pub(crate) config: Config,
 }
 
 /// A committed change. `export_error` is set when the change was saved but an export failed.
@@ -75,11 +77,12 @@ pub struct ExportReport {
 }
 
 /// What a mutation did inside its transaction.
-struct Change<T> {
-    value: T,
-    /// Items whose exported form may differ. Empty means nothing was written.
-    touched: Vec<String>,
-    warnings: Vec<Warning>,
+pub(crate) struct Change<T> {
+    pub value: T,
+    /// Items whose exported form may differ. Attachment changes leave this empty because
+    /// bibliographies never contain local files.
+    pub touched: Vec<String>,
+    pub warnings: Vec<Warning>,
 }
 
 struct Target {
@@ -122,6 +125,37 @@ impl Library {
             items,
             total: ids.len(),
         })
+    }
+
+    /// Matching UUIDs in order, without loading the records.
+    pub fn search_ids(&self, query: &str, options: &search::Options) -> Result<Vec<String>> {
+        let snapshot = self.connection.unchecked_transaction()?;
+        search::matching(&snapshot, query, options)
+    }
+
+    /// Changes whenever another connection, in this process or not, commits to the library.
+    pub fn data_version(&self) -> Result<i64> {
+        Ok(self
+            .connection
+            .query_row("PRAGMA data_version", [], |row| row.get(0))?)
+    }
+
+    /// The key the formula gives right now, with collisions resolved. `existing` supplies the
+    /// values that the patch leaves alone.
+    pub fn preview_key(&self, patch: &Patch, existing: Option<&Item>) -> Result<String> {
+        let mut item = match existing {
+            Some(item) => item.clone(),
+            // The real UUID is assigned on saving; this only shows up for empty formula results.
+            None => Item::new(
+                "<id>".into(),
+                patch.item_type.unwrap_or(ItemType::JournalArticle),
+                String::new(),
+            ),
+        };
+        item.apply(patch)?;
+        let formula = Formula::parse(&self.config.citekeys.formula)?;
+        let snapshot = self.connection.unchecked_transaction()?;
+        generate_key(&snapshot, &formula, &item)
     }
 
     /// Render a selection, or every active item when `selectors` is empty.
@@ -303,6 +337,17 @@ impl Library {
                 "INSERT INTO merged_items (old_id, item_id, merged_at, snapshot) VALUES (?1, ?2, ?3, ?4)",
                 params![source.id, item.id, db::now(connection)?, to_json(&source)?],
             )?;
+            // The target keeps its primary file. A file linked by both stays linked once.
+            if !item.attachments.is_empty() {
+                connection.execute(
+                    "UPDATE attachments SET is_primary = 0 WHERE item_id = ?1",
+                    [&source.id],
+                )?;
+            }
+            connection.execute(
+                "UPDATE OR IGNORE attachments SET item_id = ?1 WHERE item_id = ?2",
+                [&item.id, &source.id],
+            )?;
             // Rows this skips are duplicates or self-links and go away with the source.
             connection.execute(
                 "UPDATE OR IGNORE item_relations SET target_id = ?1
@@ -332,7 +377,7 @@ impl Library {
     }
 
     /// A dry run executes the same code and rolls the transaction back.
-    fn mutate<T>(
+    pub(crate) fn mutate<T>(
         &mut self,
         dry_run: bool,
         change: impl FnOnce(&Connection) -> Result<Change<T>>,
@@ -519,7 +564,7 @@ fn enqueue(connection: &Connection, targets: &[Target]) -> Result<()> {
 }
 
 /// Find an item by UUID, including one merged away, or by exact primary key or alias.
-fn resolve(connection: &Connection, selector: &str) -> Result<String> {
+pub(crate) fn resolve(connection: &Connection, selector: &str) -> Result<String> {
     let (sql, selector) = match Uuid::parse_str(selector) {
         Ok(id) => (
             "SELECT id FROM items WHERE id = ?1
@@ -537,7 +582,7 @@ fn resolve(connection: &Connection, selector: &str) -> Result<String> {
         .ok_or_else(|| Error::not_found(&selector))
 }
 
-fn require_active(item: &Item) -> Result<()> {
+pub(crate) fn require_active(item: &Item) -> Result<()> {
     if item.deleted_at.is_some() {
         return Err(Error::conflict(
             "item_trashed",
@@ -547,7 +592,7 @@ fn require_active(item: &Item) -> Result<()> {
     Ok(())
 }
 
-fn require_revision(item: &Item, expected: Option<i64>) -> Result<()> {
+pub(crate) fn require_revision(item: &Item, expected: Option<i64>) -> Result<()> {
     match expected {
         Some(expected) if expected != item.revision => Err(Error::conflict(
             "stale_revision",
@@ -917,7 +962,7 @@ fn active_items(connection: &Connection) -> Result<Vec<Item>> {
     .collect()
 }
 
-fn load(connection: &Connection, id: &str) -> Result<Item> {
+pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
     let fields: Vec<&str> = TextField::ALL.iter().map(|field| field.as_str()).collect();
     let sql = format!(
         "SELECT revision, type, issued, year, extra, created_at, updated_at, deleted_at, {}
@@ -949,6 +994,7 @@ fn load(connection: &Connection, id: &str) -> Result<Item> {
                 relations: Vec::new(),
                 overrides: BTreeMap::new(),
                 extra,
+                attachments: Vec::new(),
                 created_at: row.get(5)?,
                 updated_at: row.get(6)?,
                 deleted_at: row.get(7)?,
@@ -1028,6 +1074,28 @@ fn load(connection: &Connection, id: &str) -> Result<Item> {
         },
     )?;
     item.overrides = overrides.into_iter().collect();
+    item.attachments = db::rows(
+        connection,
+        "SELECT id, original_name, path, origin, media_type, label, is_primary, size, mtime_ns,
+                sha256, created_at
+         FROM attachments WHERE item_id = ?1 ORDER BY seq",
+        [id],
+        |row| {
+            Ok(Attachment {
+                id: row.get(0)?,
+                original_name: row.get(1)?,
+                path: row.get(2)?,
+                origin: row.get(3)?,
+                media_type: row.get(4)?,
+                label: row.get(5)?,
+                primary: row.get(6)?,
+                size: row.get(7)?,
+                mtime_ns: row.get(8)?,
+                sha256: row.get(9)?,
+                created_at: row.get(10)?,
+            })
+        },
+    )?;
     item.refresh_overrides();
     Ok(item)
 }

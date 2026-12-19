@@ -1,0 +1,458 @@
+//! Drives the interface with key events against a temporary library and an in-memory screen.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use tempfile::TempDir;
+
+use super::app::{App, Mode};
+use super::editor::Prompt;
+use super::keys::KeyMap;
+use super::view;
+use crate::config::{CommandLine, Config, Paths};
+use crate::library::Library;
+use crate::model::{Item, Patch, TextField};
+
+struct Session {
+    dir: TempDir,
+    app: App,
+    terminal: Terminal<TestBackend>,
+}
+
+impl Session {
+    fn new(items: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let paths = Paths::resolve(|name| (name == "HOME").then(|| home.clone().into())).unwrap();
+        // Stand-ins for the clipboard and the viewer. They run through /bin/sh, so nothing
+        // executes a file that another thread may still be writing.
+        let script = |name: &str, body: &str| {
+            let path = home.join(name);
+            fs::write(&path, body).unwrap();
+            let words = ["/bin/sh".to_string(), path.to_str().unwrap().to_string()];
+            (words.to_vec(), home.join(format!("{name}.out")))
+        };
+        let (mut copy, copied) = script("copy", "cat > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\n");
+        copy.push(copied.to_str().unwrap().to_string());
+        let (mut view, viewed) = script("view", "printf '%s' \"$2\" > \"$1\"\n");
+        view.push(viewed.to_str().unwrap().to_string());
+        let mut config = Config::default();
+        config.clipboard.command = Some(CommandLine::Words(copy));
+        config
+            .viewers
+            .insert("default".into(), CommandLine::Words(view));
+
+        let mut library = Library::open(paths.clone(), config.clone(), true).unwrap();
+        for item in items {
+            library
+                .add(&Patch::from_json(item).unwrap(), false)
+                .unwrap();
+        }
+        let app = App::new(paths, config, KeyMap::default()).unwrap();
+        Self {
+            dir,
+            app,
+            terminal: Terminal::new(TestBackend::new(80, 24)).unwrap(),
+        }
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// A second connection, standing in for the CLI.
+    fn other(&self) -> Library {
+        let home = self.dir.path().to_path_buf();
+        let paths = Paths::resolve(|name| (name == "HOME").then(|| home.clone().into())).unwrap();
+        Library::open(paths, Config::default(), true).unwrap()
+    }
+
+    fn press(&mut self, code: KeyCode) {
+        self.app
+            .handle(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+    }
+
+    fn control(&mut self, letter: char) {
+        let key = KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
+        self.app.handle(Event::Key(key));
+    }
+
+    fn keys(&mut self, text: &str) {
+        for c in text.chars() {
+            self.press(KeyCode::Char(c));
+        }
+    }
+
+    fn finish_jobs(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while self.app.wait_for_job(Duration::from_secs(1)) {
+            assert!(Instant::now() < deadline, "a job did not finish");
+        }
+    }
+
+    fn screen(&mut self) -> String {
+        self.terminal
+            .draw(|frame| view::draw(frame, &mut self.app))
+            .unwrap();
+        let buffer = self.terminal.backend().buffer();
+        let width = usize::from(buffer.area.width);
+        buffer
+            .content()
+            .chunks(width)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>() + "\n")
+            .collect()
+    }
+
+    #[track_caller]
+    fn shows(&mut self, text: &str) {
+        let screen = self.screen();
+        assert!(screen.contains(text), "missing: {text}\n{screen}");
+    }
+
+    fn item(&self, key: &str) -> Item {
+        self.other().show(key).unwrap()
+    }
+
+    fn copied(&self) -> String {
+        fs::read_to_string(self.path("copy.out")).unwrap()
+    }
+}
+
+const ONE: &str = r#"{"type":"book","title":"Alpha","key":"one","year":2001,
+    "contributors":[{"family":"Zorn","given":"Max"}]}"#;
+const TWO: &str = r#"{"type":"book","title":"Beta","key":"two","year":1999,
+    "contributors":[{"family":"Gödel","given":"Kurt"}]}"#;
+
+#[test]
+fn the_everyday_workflow() {
+    let mut session = Session::new(&[]);
+    session.shows("Your library is empty");
+    session.keys("a");
+    session.shows("enter a title");
+    session.keys("Displayed Categories");
+    session.press(KeyCode::Tab);
+    session.press(KeyCode::Tab);
+    session.keys("Ahrens, Benedikt; Peter Lumsdaine");
+    session.shows("family Lumsdaine / given Peter");
+    session.press(KeyCode::Tab);
+    session.keys("2019");
+    session.shows("Citation key: ahrensDisplayedCategories2019");
+    session.control('s');
+    session.finish_jobs();
+    session.shows("Added ahrensDisplayedCategories2019");
+    let bibliography = fs::read_to_string(session.path("Library.bib")).unwrap();
+    assert!(bibliography.contains("@article{ahrensDisplayedCategories2019,"));
+
+    // Attach a file with spaces in its path, completing the name.
+    fs::write(session.path("my paper.pdf"), "pdf").unwrap();
+    session.keys("f~/my");
+    session.press(KeyCode::Tab);
+    session.shows("Copies the file to:");
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    let stored = "Displayed Categories - Ahrens and Lumsdaine (2019).pdf";
+    let stored = session.path("Library").join(stored);
+    assert!(stored.exists());
+
+    session.keys("/lumsd");
+    session.press(KeyCode::Enter);
+    assert_eq!(session.app.ids.len(), 1);
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while fs::read_to_string(session.path("view.out")).unwrap_or_default()
+        != stored.to_str().unwrap()
+    {
+        assert!(Instant::now() < deadline, "the viewer did not run");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    session.keys("y");
+    session.finish_jobs();
+    assert_eq!(session.copied(), "ahrensDisplayedCategories2019");
+    session.keys("q");
+    assert!(session.app.quit);
+}
+
+#[test]
+fn searching_sorting_and_moving() {
+    let mut session = Session::new(&[ONE, TWO]);
+    session.shows("2 references | sort title asc");
+    session.keys("G");
+    assert_eq!(session.app.cursor, 1);
+    session.keys("gg");
+    assert_eq!(session.app.cursor, 0);
+
+    session.keys("/\"");
+    assert_eq!(session.app.ids.len(), 2); // incomplete queries keep the list
+    session.shows("unclosed quote");
+    session.press(KeyCode::Backspace);
+    session.keys("author:godel");
+    assert_eq!(session.app.ids.len(), 1);
+    session.shows("Beta");
+    session.press(KeyCode::Esc);
+    assert_eq!(session.app.ids.len(), 2);
+
+    session.keys(":sort year desc");
+    session.press(KeyCode::Enter);
+    assert_eq!(session.app.item(0).unwrap().key, "one");
+    session.keys("S");
+    assert_eq!(session.app.item(0).unwrap().key, "two");
+    session.keys(":nonsense");
+    session.press(KeyCode::Enter);
+    session.shows("Unknown command 'nonsense'");
+}
+
+#[test]
+fn column_choices_survive_restart_and_invalid_input() {
+    let mut session = Session::new(&[ONE]);
+    for command in [":width key 22", ":width authors hide", ":sort year desc"] {
+        session.keys(command);
+        session.press(KeyCode::Enter);
+    }
+    session.app.save_preferences();
+    let home = session.dir.path();
+    let paths = Paths::resolve(|name| (name == "HOME").then(|| home.into())).unwrap();
+    session.app = App::new(paths, Config::default(), KeyMap::default()).unwrap();
+    session.shows("sort year desc");
+    let screen = session.screen();
+    let header = screen.lines().nth(1).unwrap();
+    assert_eq!(header.find("Year"), Some(25));
+    assert!(!header.contains("Authors"));
+
+    session.keys(":width key 1");
+    session.press(KeyCode::Enter);
+    session.shows("Use :width");
+    assert_eq!(session.app.columns.key, Some(22));
+    session.keys(":width authors auto");
+    session.press(KeyCode::Enter);
+    session.shows("Authors");
+    session.keys(":width key hide");
+    session.press(KeyCode::Enter);
+    assert!(
+        session
+            .screen()
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with("  Year")
+    );
+}
+
+#[test]
+fn selections_apply_to_copy_and_export() {
+    let mut session = Session::new(&[ONE, TWO]);
+    session.keys("vj");
+    session.shows("2 selected");
+    session.shows("VISUAL");
+    session.keys("Yc");
+    session.finish_jobs();
+    assert_eq!(session.copied(), "\\cite{one,two}");
+    session.press(KeyCode::Esc);
+    assert_eq!(session.app.selection_count(), 0);
+
+    session.keys("gg");
+    session.press(KeyCode::Char(' '));
+    assert_eq!(session.app.selection_count(), 1);
+    session.keys("x");
+    session.finish_jobs();
+    session.shows("@book{one,");
+    session.keys("b");
+    session.finish_jobs();
+    session.shows("1 reference as BibTeX");
+    session.keys("a");
+    session.finish_jobs();
+    session.shows("@book{two,");
+
+    // Writing over an existing file takes a second confirmation.
+    fs::write(session.path("out.bib"), "old").unwrap();
+    session.keys("wout.bib");
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    session.shows("Press Enter again to replace it");
+    assert_eq!(fs::read_to_string(session.path("out.bib")).unwrap(), "old");
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    let written = fs::read_to_string(session.path("out.bib")).unwrap();
+    assert!(written.contains("@book{one,") && written.contains("@book{two,"));
+}
+
+#[test]
+fn edits_keep_changes_made_by_another_process() {
+    let mut session = Session::new(&[ONE]);
+    session.keys("e");
+    session.keys("!");
+    let patch = Patch::from_json(r#"{"volume":"7"}"#).unwrap();
+    session.other().update("one", &patch, None, false).unwrap();
+    assert!(session.app.check_external());
+    session.shows("Changed elsewhere");
+    session.shows("Alpha!");
+
+    session.control('s');
+    session.finish_jobs();
+    let Mode::Editor(editor) = &session.app.mode else {
+        panic!("the editor must stay open");
+    };
+    assert_eq!(editor.prompt, Some(Prompt::Conflict));
+    assert_eq!(session.item("one").title(), "Alpha");
+    session.keys("r");
+    session.shows("Alpha!");
+    session.control('s');
+    session.finish_jobs();
+    let item = session.item("one");
+    assert_eq!(item.title(), "Alpha!");
+    assert_eq!(item.text(TextField::Volume), Some("7"));
+    let bibliography = fs::read_to_string(session.path("Library.bib")).unwrap();
+    assert!(bibliography.contains("Alpha!"));
+}
+
+#[test]
+fn additions_by_another_process_appear_and_keep_the_cursor() {
+    let mut session = Session::new(&[TWO]);
+    session.shows("1 reference |");
+    let patch = Patch::from_json(ONE).unwrap();
+    session.other().add(&patch, false).unwrap();
+    assert!(session.app.check_external());
+    assert!(!session.app.check_external());
+    assert_eq!(session.app.ids.len(), 2);
+    assert_eq!(session.app.current().unwrap().key, "two");
+}
+
+#[test]
+fn leaving_with_unsaved_changes_asks_first() {
+    let mut session = Session::new(&[ONE]);
+    session.keys("e");
+    session.press(KeyCode::Esc);
+    assert!(matches!(session.app.mode, Mode::Normal));
+    session.keys("eq");
+    session.control('c');
+    session.shows("Discard your changes?");
+    session.press(KeyCode::Esc);
+    session.shows("Alphaq");
+    session.press(KeyCode::Esc);
+    session.keys("y");
+    assert!(matches!(session.app.mode, Mode::Normal));
+    assert_eq!(session.item("one").title(), "Alpha");
+}
+
+#[test]
+fn a_repeated_identifier_keeps_the_form_open() {
+    let mut session = Session::new(&[
+        r#"{"type":"book","title":"T","key":"have","identifiers":[{"scheme":"doi","value":"10.1/x"}]}"#,
+    ]);
+    session.keys("aAgain");
+    while session.editor_field().is_some_and(|label| label != "DOI") {
+        session.press(KeyCode::Tab);
+    }
+    session.keys("10.1/X");
+    session.control('s');
+    session.finish_jobs();
+    session.shows("have already has one of these identifiers");
+    assert!(matches!(session.app.mode, Mode::Editor(_)));
+}
+
+impl Session {
+    fn editor_field(&self) -> Option<&'static str> {
+        match &self.app.mode {
+            Mode::Editor(editor) => Some(editor.field().label),
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn pasting_never_triggers_commands() {
+    let mut session = Session::new(&[ONE]);
+    session.app.handle(Event::Paste("q\nq".into()));
+    assert!(!session.app.quit);
+    session.keys("e");
+    session
+        .app
+        .handle(Event::Paste(" two\nlines\u{1b}[2J".into()));
+    session.shows("Alpha two lines[2J");
+}
+
+#[test]
+fn files_can_be_relinked_and_detached() {
+    let mut session = Session::new(&[ONE]);
+    fs::create_dir(session.path("Library")).unwrap();
+    fs::write(session.path("Library/a.pdf"), "a").unwrap();
+    session.keys("f~/Library/a.pdf");
+    session.shows("links it in place");
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    fs::rename(session.path("Library/a.pdf"), session.path("Library/b.pdf")).unwrap();
+    session.keys("F");
+    session.shows("missing: press l to relink");
+    session.keys("l~/Library/b.pdf");
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    assert_eq!(session.item("one").attachments[0].path, "b.pdf");
+    session.keys("Fd");
+    session.shows("Detach this file?");
+    session.keys("y");
+    session.finish_jobs();
+    assert!(session.item("one").attachments.is_empty());
+    assert!(session.path("Library/b.pdf").exists());
+
+    // A failed attach returns to the form with the path still there.
+    session.press(KeyCode::Esc);
+    session.keys("f~/Library/b.pdf");
+    fs::remove_file(session.path("Library/b.pdf")).unwrap();
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    session.shows("does not exist");
+    session.shows("~/Library/b.pdf");
+}
+
+#[test]
+fn control_characters_never_reach_the_screen() {
+    let mut session = Session::new(&[
+        r#"{"type":"book","title":"T","key":"one","extra":{"note":"a\u001b]52;c;eA==\u0007b"}}"#,
+    ]);
+    fs::create_dir(session.path("Library")).unwrap();
+    let name = "Library/x\u{1b}[31m\u{202e}.pdf";
+    fs::write(session.path(name), "a").unwrap();
+    let path = session.path(name);
+    let options = crate::attachments::AttachOptions::default();
+    session.other().attach("one", &path, &options).unwrap();
+    session.app.check_external();
+    for keys in ["", "F", "qx", "qe"] {
+        session.keys(keys);
+        session.finish_jobs();
+        let screen = session.screen();
+        let unsafe_character = screen
+            .chars()
+            .find(|c| *c != '\n' && crate::text::is_unsafe(*c));
+        assert_eq!(unsafe_character, None, "{keys}");
+    }
+}
+
+#[test]
+fn every_screen_survives_small_and_resized_terminals() {
+    let mut session = Session::new(&[ONE, TWO]);
+    fs::write(session.path("a.pdf"), "a").unwrap();
+    session.keys("f~/a.pdf");
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    for keys in [
+        "", "?", "qe", "", "f", "", "F", "qY", "", "x", "w", "", "q/a", "", ":so",
+    ] {
+        session.keys(keys);
+        session.finish_jobs();
+        for (width, height) in [(80, 24), (40, 10), (20, 5), (200, 60), (1, 1)] {
+            session.terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+            session.screen();
+        }
+        if keys.is_empty() {
+            session.press(KeyCode::Esc);
+        }
+    }
+    session.press(KeyCode::Esc);
+    session.terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    session.shows("NORMAL");
+}

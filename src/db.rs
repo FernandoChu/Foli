@@ -11,7 +11,10 @@ use crate::config::Paths;
 use crate::error::{Error, Kind, Result};
 
 /// Append only. `PRAGMA user_version` records how many have been applied.
-const MIGRATIONS: &[&str] = &[include_str!("schema/001_initial.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("schema/001_initial.sql"),
+    include_str!("schema/002_attachments.sql"),
+];
 
 /// Held for one mutation and its file finalization. The kernel releases it if the process dies.
 pub struct LibraryLock {
@@ -201,13 +204,14 @@ mod tests {
         let mut connection = open(&paths, WAIT, true).unwrap();
         assert!(!paths.backups().exists());
 
-        let next = [MIGRATIONS[0], "CREATE TABLE added (x);"];
+        let current = MIGRATIONS.len();
+        let next = [MIGRATIONS, &["CREATE TABLE added (x);"]].concat();
         upgrade(&mut connection, &paths, &next).unwrap();
-        assert_eq!(version(&connection).unwrap(), 2);
+        assert_eq!(version(&connection).unwrap(), current + 1);
         let backups: Vec<_> = fs::read_dir(paths.backups()).unwrap().collect();
         assert_eq!(backups.len(), 1);
         let backup = Connection::open(backups[0].as_ref().unwrap().path()).unwrap();
-        assert_eq!(version(&backup).unwrap(), 1);
+        assert_eq!(version(&backup).unwrap(), current);
 
         drop(connection);
         assert_eq!(
@@ -221,13 +225,42 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = paths(dir.path());
         let mut connection = open(&paths, WAIT, true).unwrap();
-        let next = [
-            MIGRATIONS[0],
-            "CREATE TABLE added (x); CREATE TABLE added (x);",
-        ];
+        let broken = "CREATE TABLE added (x); CREATE TABLE added (x);";
+        let next = [MIGRATIONS, &[broken]].concat();
         assert!(upgrade(&mut connection, &paths, &next).is_err());
-        assert_eq!(version(&connection).unwrap(), 1);
+        assert_eq!(version(&connection).unwrap(), MIGRATIONS.len());
         assert!(connection.prepare("SELECT * FROM added").is_err());
+    }
+
+    #[test]
+    fn a_milestone_1_library_gains_attachments_and_keeps_its_items() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths(dir.path());
+        fs::create_dir_all(&paths.data_dir).unwrap();
+        let mut old = Connection::open(paths.database()).unwrap();
+        upgrade(&mut old, &paths, &MIGRATIONS[..1]).unwrap();
+        old.execute_batch(
+            "INSERT INTO items (id, revision, type, title, created_at, updated_at)
+             VALUES ('x', 1, 'book', 'Kept', '', '');",
+        )
+        .unwrap();
+        drop(old);
+
+        let count = |connection: &Connection, sql: &str| -> i64 {
+            connection.query_row(sql, [], |row| row.get(0)).unwrap()
+        };
+        // Reading works on an upgraded copy and leaves the file alone.
+        let reader = open(&paths, WAIT, false).unwrap();
+        assert_eq!(count(&reader, "SELECT count(*) FROM attachments"), 0);
+        drop(reader);
+        let raw = Connection::open(paths.database()).unwrap();
+        assert_eq!(version(&raw).unwrap(), 1);
+        drop(raw);
+
+        let writer = open(&paths, WAIT, true).unwrap();
+        assert_eq!(version(&writer).unwrap(), MIGRATIONS.len());
+        assert_eq!(count(&writer, "SELECT count(*) FROM items"), 1);
+        assert_eq!(fs::read_dir(paths.backups()).unwrap().count(), 1);
     }
 
     #[test]

@@ -1,0 +1,870 @@
+//! Drawing. Every string from the library goes through `fit` or `pad`, which replace control
+//! characters and keep columns aligned.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Paragraph};
+
+use super::app::{
+    App, AttachForm, COPY_CHOICES, Columns, Export, Files, Mode, SaveForm, matching_commands,
+};
+use super::editor::{Editor, FieldId, Prompt};
+use super::input::{Input, fit, pad};
+use super::keys::Action;
+use crate::attachments::{FileStatus, authors};
+use crate::config::Format;
+use crate::model::{Item, TextField};
+
+const ACCENT: Style = Style::new().fg(Color::Cyan);
+const DIM: Style = Style::new().add_modifier(Modifier::DIM);
+const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
+const ERROR: Style = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
+const WARNING: Style = Style::new().fg(Color::Yellow);
+const REVERSED: Style = Style::new().add_modifier(Modifier::REVERSED);
+
+/// Width of the editor's label column, including the change marker.
+const LABELS: u16 = 16;
+const ABSTRACT_ROWS: usize = 5;
+
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+    if area.width < 40 || area.height < 10 {
+        let text = fit("Foli needs at least 40x10", area.width.into());
+        frame.render_widget(Paragraph::new(text), area);
+        return;
+    }
+    let [main, message, hints] = Layout::vertical([
+        Constraint::Min(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+
+    // Full-screen modes replace the table. The others draw on top of it.
+    let mut mode = std::mem::replace(&mut app.mode, Mode::Normal);
+    match &mut mode {
+        Mode::Help { scroll } => help(frame, main, app, scroll),
+        Mode::Export(export) => preview(frame, main, export),
+        Mode::Editor(_) => {}
+        _ => library(frame, main, app),
+    }
+    app.mode = mode;
+    if let Mode::Editor(form) = &mut app.mode {
+        editor(frame, main, form);
+    }
+    match &app.mode {
+        Mode::Copy => copy_menu(frame, main, app.citation()),
+        Mode::Attach(form) => attach(frame, main, form),
+        Mode::Files(list) => files(frame, main, list),
+        _ => {}
+    }
+    message_line(frame, message, app);
+    hint_line(frame, hints, app);
+}
+
+fn line(frame: &mut Frame, area: Rect, row: u16, content: impl Into<Line<'static>>) {
+    if row < area.height {
+        let area = Rect::new(area.x, area.y + row, area.width, 1);
+        let content: Line<'static> = content.into();
+        frame.render_widget(content, area);
+    }
+}
+
+fn styled(text: impl Into<String>, style: Style) -> Line<'static> {
+    Line::from(Span::styled(text.into(), style))
+}
+
+/// Draw a text field and, when active, put the terminal cursor in it.
+fn input(frame: &mut Frame, area: Rect, field: &Input, active: bool, style: Style) {
+    let (text, cursor) = field.window(area.width.into());
+    frame.render_widget(styled(text, style), area);
+    if active {
+        frame.set_cursor_position((area.x + cursor, area.y));
+    }
+}
+
+/// A centered box, at most as large as the available area.
+fn popup(frame: &mut Frame, area: Rect, width: u16, height: u16, title: &str) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    let outer = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let title = format!(" {} ", fit(title, usize::from(width).saturating_sub(6)));
+    let block = Block::bordered().title(title).border_style(ACCENT);
+    let inner = block.inner(outer);
+    frame.render_widget(Clear, outer);
+    frame.render_widget(block, outer);
+    inner
+}
+
+// ---- Library ----
+
+fn library(frame: &mut Frame, area: Rect, app: &mut App) {
+    let details_height = if app.details && area.height >= 16 && !app.ids.is_empty() {
+        (area.height * 2 / 5).min(12)
+    } else {
+        0
+    };
+    let [header, columns, rows, details_area] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(details_height),
+    ])
+    .areas(area);
+    line(frame, header, 0, header_line(app, area.width.into()));
+
+    let widths = Widths::new(area.width.into(), app.columns);
+    let titles = widths.row(" ", "Citation key", "Year", "Authors", "Title", "File");
+    frame.render_widget(
+        styled(titles, BOLD.add_modifier(Modifier::UNDERLINED)),
+        columns,
+    );
+
+    let height = usize::from(rows.height);
+    app.page = height.saturating_sub(1).max(1);
+    app.offset = scrolled(app.offset, app.cursor, height);
+    app.offset = app.offset.min(app.ids.len().saturating_sub(height));
+    if app.ids.is_empty() {
+        empty(frame, rows, app);
+    }
+    for row in 0..height {
+        let index = app.offset + row;
+        let selected = app.is_selected(index);
+        let current = index == app.cursor;
+        let Some(item) = app.item(index) else {
+            continue;
+        };
+        let text = widths.row(
+            if selected { "*" } else { " " },
+            &item.key,
+            &year(item),
+            &authors(item),
+            item.title(),
+            &file_mark(item),
+        );
+        let mut style = if selected { WARNING } else { Style::new() };
+        if current {
+            style = style.patch(REVERSED);
+        }
+        line(frame, rows, row as u16, styled(text, style));
+    }
+    if details_height > 0
+        && let Some(item) = app.current()
+    {
+        details(frame, details_area, &item);
+    }
+}
+
+/// The first visible row after moving just enough to show the cursor.
+fn scrolled(offset: usize, cursor: usize, height: usize) -> usize {
+    if cursor < offset {
+        cursor
+    } else if cursor >= offset + height {
+        cursor + 1 - height
+    } else {
+        offset
+    }
+}
+
+struct Widths {
+    key: usize,
+    authors: usize,
+    title: usize,
+}
+
+impl Widths {
+    fn new(total: usize, columns: Columns) -> Self {
+        // Reserve the marker, year and file, including their separators.
+        let free = total.saturating_sub(13);
+        let key = columns
+            .key
+            .map(usize::from)
+            .unwrap_or_else(|| (free * 3 / 10).clamp(12, 32));
+        let authors = columns.authors.map(usize::from).unwrap_or_else(|| {
+            if total < 70 {
+                0
+            } else {
+                (free / 4).clamp(14, 30)
+            }
+        });
+        // Leave room for the title even if the terminal shrinks. A temporary
+        // reduction must never overwrite the user's saved widths.
+        let key = key.min(free.saturating_sub(13));
+        let remaining = free.saturating_sub(key + usize::from(key > 0));
+        let authors = authors.min(remaining.saturating_sub(13));
+        let authors = if authors < 4 { 0 } else { authors };
+        Self {
+            key,
+            authors,
+            title: remaining.saturating_sub(authors + usize::from(authors > 0)),
+        }
+    }
+
+    fn row(
+        &self,
+        mark: &str,
+        key: &str,
+        year: &str,
+        authors: &str,
+        title: &str,
+        file: &str,
+    ) -> String {
+        let mut text = format!("{} ", pad(mark, 1));
+        if self.key > 0 {
+            text.push_str(&pad(key, self.key));
+            text.push(' ');
+        }
+        text.push_str(&pad(year, 4));
+        text.push(' ');
+        if self.authors > 0 {
+            text.push_str(&pad(authors, self.authors));
+            text.push(' ');
+        }
+        text.push_str(&pad(title, self.title));
+        text.push(' ');
+        text.push_str(&pad(file, 5));
+        text
+    }
+}
+
+fn year(item: &Item) -> String {
+    item.year
+        .map_or_else(|| "n.d.".into(), |year| year.to_string())
+}
+
+/// `pdf` for one file, `pdf+2` for more.
+fn file_mark(item: &Item) -> String {
+    let Some(primary) = item.attachments.iter().find(|file| file.primary) else {
+        return String::new();
+    };
+    let kind = primary
+        .path
+        .rsplit_once('.')
+        .map_or("file", |(_, extension)| extension)
+        .to_lowercase();
+    let kind: String = kind.chars().take(4).collect();
+    match item.attachments.len() {
+        1 => kind,
+        count => {
+            let kind: String = kind.chars().take(3).collect();
+            format!("{kind}+{}", (count - 1).min(9))
+        }
+    }
+}
+
+fn header_line(app: &App, width: usize) -> Line<'static> {
+    let arrow = if app.descending { "desc" } else { "asc" };
+    let count = app.ids.len();
+    let noun = if count == 1 {
+        "reference"
+    } else {
+        "references"
+    };
+    let mut text = format!("{count} {noun} | sort {} {arrow}", app.sort.as_str());
+    let count = app.selection_count();
+    if count > 0 {
+        text.push_str(&format!(" | {count} selected"));
+    }
+    if app.working() > 0 {
+        text.push_str(" | working...");
+    }
+    if !app.query.is_empty() {
+        text.push_str(&format!(" | search: {}", app.query));
+    }
+    Line::from(vec![
+        Span::styled(" Foli ", ACCENT.add_modifier(Modifier::BOLD)),
+        Span::raw(fit(&text, width.saturating_sub(6))),
+    ])
+}
+
+fn empty(frame: &mut Frame, area: Rect, app: &App) {
+    let width = area.width.into();
+    let lines = if app.query.is_empty() {
+        vec![
+            "Your library is empty.".to_string(),
+            format!("Press {} to add a reference.", app.keys.key(Action::Add)),
+            format!("Press {} for help.", app.keys.key(Action::Help)),
+        ]
+    } else {
+        vec![
+            "No matching references.".to_string(),
+            format!("Press {} to clear the search.", app.keys.key(Action::Clear)),
+        ]
+    };
+    for (row, text) in lines.iter().enumerate() {
+        line(
+            frame,
+            area,
+            row as u16 + 1,
+            fit(&format!("  {text}"), width),
+        );
+    }
+}
+
+fn details(frame: &mut Frame, area: Rect, item: &Item) {
+    let block = Block::bordered()
+        .border_style(DIM)
+        .title(format!(" {} ", fit(&item.key, usize::from(area.width) / 2)));
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let width = usize::from(inner.width);
+
+    let mut lines: Vec<Line> = wrap(item.title(), width)
+        .into_iter()
+        .take(2)
+        .map(|text| styled(text, BOLD))
+        .collect();
+    let people: Vec<String> = item
+        .contributors
+        .iter()
+        .map(|person| person.display())
+        .collect();
+    let mut facts = vec![("Names", people.join("; "))];
+    let published: Vec<&str> = [
+        item.issued.as_deref(),
+        item.text(TextField::ContainerTitle),
+        item.text(TextField::Publisher),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    facts.push(("Published", published.join(", ")));
+    let identifiers: Vec<String> = item
+        .identifiers
+        .iter()
+        .map(|identifier| format!("{} {}", identifier.scheme.as_str(), identifier.value))
+        .collect();
+    facts.push(("Identifiers", identifiers.join(", ")));
+    let files: Vec<String> = item
+        .attachments
+        .iter()
+        .map(|file| match &file.label {
+            Some(label) => format!("{} [{label}]", file.path),
+            None => file.path.clone(),
+        })
+        .collect();
+    facts.push(("Files", files.join(", ")));
+    facts.push(("Also cited as", item.aliases.join(", ")));
+    for (name, value) in facts {
+        if !value.is_empty() {
+            lines.push(Line::from(vec![
+                Span::styled(pad(name, 14), ACCENT),
+                Span::raw(fit(&value, width.saturating_sub(14))),
+            ]));
+        }
+    }
+    if item.overrides.values().any(|value| value.stale) {
+        let text = "The LaTeX override is outdated and pauses exports. Edit to update it.";
+        lines.push(styled(fit(text, width), WARNING));
+    }
+    if let Some(text) = item.text(TextField::Abstract) {
+        lines.extend(wrap(text, width).into_iter().map(|text| styled(text, DIM)));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Break text at spaces where possible.
+fn wrap(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(2);
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for word in text.split_whitespace() {
+        let joined = if current.is_empty() {
+            word.to_string()
+        } else {
+            format!("{current} {word}")
+        };
+        if fit(&joined, width).ends_with('…') && !joined.ends_with('…') {
+            if !current.is_empty() {
+                lines.push(fit(&current, width));
+            }
+            current = word.to_string();
+        } else {
+            current = joined;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(fit(&current, width));
+    }
+    lines
+}
+
+// ---- Status lines ----
+
+fn message_line(frame: &mut Frame, area: Rect, app: &App) {
+    let width = usize::from(area.width);
+    if let Mode::Search { .. } | Mode::Command { .. } = &app.mode {
+        let hint = match (&app.mode, &app.query_error) {
+            (Mode::Command { input }, _) => command_hint(input.text(), width),
+            (_, Some(error)) => error.clone(),
+            _ => "Filters: author: title: year:1980..1990 key: type: doi: has:pdf".into(),
+        };
+        return line(frame, area, 0, styled(fit(&hint, width), DIM));
+    }
+    if let Some(status) = &app.status {
+        let style = if status.error { ERROR } else { ACCENT };
+        line(frame, area, 0, styled(fit(&status.text, width), style));
+    }
+}
+
+fn command_hint(text: &str, width: usize) -> String {
+    match matching_commands(text).as_slice() {
+        [] => "Unknown command".into(),
+        [(name, arguments, help)] => format!(":{name} {arguments}  {help}"),
+        many => {
+            let names: Vec<&str> = many.iter().map(|(name, ..)| *name).collect();
+            fit(&names.join("  "), width)
+        }
+    }
+}
+
+fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
+    let (name, hints): (&str, String) = match &app.mode {
+        Mode::Search { input: field, .. } => return prompt(frame, area, "/", field),
+        Mode::Command { input: field } => return prompt(frame, area, ":", field),
+        Mode::Normal => {
+            let mut hints = String::new();
+            if app.pending_keys() {
+                hints.push_str("waiting for the next key");
+            } else {
+                // Most important first; what does not fit is in the help.
+                for (action, text) in [
+                    (Action::Help, "help"),
+                    (Action::Quit, "quit"),
+                    (Action::Add, "add"),
+                    (Action::Edit, "edit"),
+                    (Action::Attach, "attach"),
+                    (Action::Open, "open"),
+                    (Action::CopyKey, "copy"),
+                    (Action::Search, "search"),
+                    (Action::Export, "export"),
+                ] {
+                    let hint = format!("{} {text}  ", app.keys.key(action));
+                    if hints.len() + hint.len() <= usize::from(area.width).saturating_sub(7) {
+                        hints.push_str(&hint);
+                    }
+                }
+            }
+            let hints = hints.trim_end().to_string();
+            (if app.visual() { "VISUAL" } else { "NORMAL" }, hints)
+        }
+        Mode::Help { .. } => ("HELP", "j/k scroll  Esc close".into()),
+        Mode::Copy => ("COPY", "Choose what to copy  Esc cancel".into()),
+        Mode::Editor(editor) => (
+            "INSERT",
+            match editor.prompt {
+                _ if editor.saving => "Saving...".into(),
+                Some(Prompt::Discard) => "y discard  s save  Esc keep editing".into(),
+                Some(Prompt::Conflict) => {
+                    "r combine with my changes  l drop mine  Esc keep editing".into()
+                }
+                None => "Tab next  Shift-Tab previous  Ctrl-S save  Esc cancel".into(),
+            },
+        ),
+        Mode::Attach(_) => (
+            "INSERT",
+            "Tab complete/next  Enter confirm  Esc cancel".into(),
+        ),
+        Mode::Files(files) => (
+            "FILES",
+            if files.confirm.is_some() {
+                "y yes  any other key no".into()
+            } else {
+                "Enter open  p primary  l relink  r rename  d detach  a add  Esc".into()
+            },
+        ),
+        Mode::Export(export) => (
+            "EXPORT",
+            if export.save.is_some() {
+                "Enter write  Esc back".into()
+            } else {
+                "b format  a all/selection  y copy  w write  j/k scroll  Esc".into()
+            },
+        ),
+    };
+    let width = usize::from(area.width).saturating_sub(name.len() + 3);
+    let content = Line::from(vec![
+        Span::styled(format!(" {name} "), REVERSED),
+        Span::raw(" "),
+        Span::styled(fit(&hints, width), DIM),
+    ]);
+    line(frame, area, 0, content);
+}
+
+fn prompt(frame: &mut Frame, area: Rect, sign: &'static str, field: &Input) {
+    line(frame, area, 0, styled(sign, ACCENT));
+    let rest = Rect::new(area.x + 1, area.y, area.width - 1, 1);
+    input(frame, rest, field, true, Style::new());
+}
+
+// ---- Editor ----
+
+fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
+    let [title, form, notes] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(1),
+        Constraint::Length(3),
+    ])
+    .areas(area);
+    let width = usize::from(area.width);
+    let name = match &editor.base {
+        None => "New reference".to_string(),
+        Some(item) => format!("Edit {}", item.key),
+    };
+    let mark = if editor.dirty() { " [unsaved]" } else { "" };
+    let name = fit(&format!(" {name}{mark}"), width);
+    line(
+        frame,
+        title,
+        0,
+        styled(name, ACCENT.add_modifier(Modifier::BOLD)),
+    );
+
+    // The abstract is the last field and the only one taking several rows.
+    let height = usize::from(form.height);
+    let rows = |index: usize| {
+        if editor.fields[index].input.is_multiline() {
+            ABSTRACT_ROWS
+        } else {
+            1
+        }
+    };
+    let mut scroll = editor.scroll.min(editor.active);
+    while (scroll..=editor.active).map(rows).sum::<usize>() > height && scroll < editor.active {
+        scroll += 1;
+    }
+    let mut row = 0;
+    for (index, field) in editor.fields.iter().enumerate().skip(scroll) {
+        if row >= height {
+            break;
+        }
+        let active = index == editor.active;
+        let count = rows(index).min(height - row);
+        let marker = if field.theirs.is_some() {
+            "!"
+        } else if field.changed() {
+            "*"
+        } else {
+            " "
+        };
+        let label = format!("{marker}{}", pad(field.label, usize::from(LABELS) - 2));
+        let style = if active {
+            ACCENT.patch(REVERSED)
+        } else if field.theirs.is_some() {
+            WARNING
+        } else {
+            DIM
+        };
+        let y = form.y + row as u16;
+        frame.render_widget(styled(label, style), Rect::new(form.x, y, LABELS - 1, 1));
+        let value = Rect::new(form.x + LABELS, y, form.width - LABELS, count as u16);
+        let editing = active && editor.prompt.is_none() && !editor.saving;
+        if field.input.is_multiline() {
+            let (lines, cursor) = field.input.wrapped(value.width.into());
+            let first = if active {
+                (cursor.0 + 1).saturating_sub(count)
+            } else {
+                0
+            };
+            for (offset, text) in lines.into_iter().skip(first).take(count).enumerate() {
+                line(frame, value, offset as u16, text);
+            }
+            if editing {
+                let position = (
+                    value.x + cursor.1 as u16,
+                    value.y + (cursor.0 - first) as u16,
+                );
+                frame.set_cursor_position(position);
+            }
+        } else {
+            let style = if field.locked { DIM } else { Style::new() };
+            let editing = editing && !field.locked && field.id != FieldId::Type;
+            input(frame, value, &field.input, editing, style);
+        }
+        row += count;
+    }
+    editor.scroll = scroll;
+
+    let key = format!(" Citation key: {}", editor.key_preview);
+    line(frame, notes, 0, styled(fit(&key, width), ACCENT));
+    let field = editor.field();
+    let hint = match (&field.theirs, editor.names_preview()) {
+        (Some(theirs), _) => styled(
+            fit(&format!(" Changed elsewhere to: {theirs}"), width),
+            WARNING,
+        ),
+        (None, Some(names)) => styled(fit(&format!(" {names}"), width), DIM),
+        (None, None) => styled(fit(&format!(" {}", field.hint), width), DIM),
+    };
+    line(frame, notes, 1, hint);
+    let (text, style) = match (editor.prompt, &editor.error) {
+        (Some(Prompt::Discard), _) => ("Discard your changes?".to_string(), WARNING),
+        (Some(Prompt::Conflict), _) => (
+            "Not saved: this reference was changed elsewhere.".to_string(),
+            ERROR,
+        ),
+        (None, Some(error)) => (error.clone(), ERROR),
+        (None, None) if editor.outdated => (
+            "Changed elsewhere. Saving will ask how to combine the changes.".to_string(),
+            WARNING,
+        ),
+        (None, None) => return,
+    };
+    line(
+        frame,
+        notes,
+        2,
+        styled(fit(&format!(" {text}"), width), style),
+    );
+}
+
+// ---- Popups ----
+
+fn copy_menu(frame: &mut Frame, area: Rect, citation: &str) {
+    let inner = popup(frame, area, 52, COPY_CHOICES.len() as u16 + 2, "Copy");
+    let width = usize::from(inner.width);
+    for (row, (letter, name, help)) in COPY_CHOICES.iter().enumerate() {
+        let help = if *name == "cite" {
+            format!("{help}, {}", citation.replace("{keys}", "key"))
+        } else {
+            help.to_string()
+        };
+        let text = Line::from(vec![
+            Span::styled(format!(" {letter} "), ACCENT),
+            Span::raw(fit(&help, width.saturating_sub(3))),
+        ]);
+        line(frame, inner, row as u16, text);
+    }
+}
+
+fn attach(frame: &mut Frame, area: Rect, form: &AttachForm) {
+    let verb = if form.relink.is_some() {
+        "Relink a file of"
+    } else {
+        "Attach a file to"
+    };
+    let inner = popup(frame, area, 76, 11, &format!("{verb} {}", form.key));
+    let width = usize::from(inner.width);
+    let mut field = |row: u16, label: &str, value: &Input, active: bool| {
+        let style = if active { ACCENT.patch(REVERSED) } else { DIM };
+        line(frame, inner, row, styled(pad(label, 8), style));
+        let area = Rect::new(inner.x + 9, inner.y + row, inner.width - 9, 1);
+        input(frame, area, value, active, Style::new());
+    };
+    field(0, "File", &form.path, form.active == 0);
+    if form.relink.is_none() {
+        field(1, "Label", &form.label, form.active == 1);
+        let style = if form.active == 2 {
+            ACCENT.patch(REVERSED)
+        } else {
+            DIM
+        };
+        line(frame, inner, 2, styled(pad("Primary", 8), style));
+        let value = if form.primary { "[x]" } else { "[ ]" };
+        let area = Rect::new(inner.x + 9, inner.y + 2, inner.width - 9, 1);
+        line(frame, area, 0, format!("{value} opened by default (Space)"));
+    }
+    match &form.preview {
+        None => {
+            let hint = "Tab completes paths. ~/ is your home directory.";
+            line(frame, inner, 4, styled(fit(hint, width), DIM));
+        }
+        Some(Ok(proposal)) => {
+            let action = if proposal.copy {
+                "Copies the file to:"
+            } else {
+                "Already in the attachment folder; links it in place:"
+            };
+            line(frame, inner, 4, styled(fit(action, width), ACCENT));
+            let path = Input::new(&proposal.path.to_string_lossy());
+            let (lines, _) = path.wrapped(width);
+            for (row, text) in lines.into_iter().take(3).enumerate() {
+                line(frame, inner, row as u16 + 5, text);
+            }
+        }
+        Some(Err(error)) => line(frame, inner, 4, styled(fit(error, width), WARNING)),
+    }
+    if let Some(note) = &form.note {
+        line(frame, inner, 8, styled(fit(note, width), WARNING));
+    }
+}
+
+fn files(frame: &mut Frame, area: Rect, files: &Files) {
+    let count = files.item.attachments.len();
+    let height = (count as u16).saturating_mul(2).saturating_add(4).min(18);
+    let title = format!("Files of {}", files.item.key);
+    let inner = popup(frame, area, 76, height, &title);
+    let width = usize::from(inner.width);
+    let visible = usize::from(inner.height.saturating_sub(2) / 2).max(1);
+    let first = (files.cursor + 1).saturating_sub(visible);
+    let rows = files.item.attachments.iter().zip(&files.status);
+    for (row, (index, (file, status))) in rows.enumerate().skip(first).take(visible).enumerate() {
+        let row = row as u16 * 2;
+        let style = if index == files.cursor {
+            REVERSED
+        } else {
+            Style::new()
+        };
+        let name = format!("{} {}", index + 1, file.path);
+        line(frame, inner, row, styled(pad(&name, width), style));
+        let mut facts = vec![file.origin.as_str().to_string()];
+        if file.primary {
+            facts.insert(0, "primary".into());
+        }
+        if let Some(label) = &file.label {
+            facts.push(format!("label {label}"));
+        }
+        let style = match status {
+            FileStatus::Ok => DIM,
+            FileStatus::Modified => {
+                facts.push("modified since it was attached".into());
+                DIM
+            }
+            FileStatus::Missing => {
+                facts.push("missing: press l to relink".into());
+                ERROR
+            }
+        };
+        let text = format!("  {}", facts.join(", "));
+        line(frame, inner, row + 1, styled(fit(&text, width), style));
+    }
+    if let Some((_, question)) = &files.confirm {
+        let row = inner.height.saturating_sub(1);
+        line(frame, inner, row, styled(pad(question, width), WARNING));
+    }
+}
+
+// ---- Export ----
+
+fn preview(frame: &mut Frame, area: Rect, export: &mut Export) {
+    let width = usize::from(area.width);
+    let scope = match export.selection.len() {
+        _ if export.all => "the whole library".to_string(),
+        1 => "1 reference".to_string(),
+        count => format!("{count} references"),
+    };
+    let format = match export.format {
+        Format::Biblatex => "BibLaTeX",
+        Format::Bibtex => "BibTeX",
+    };
+    let title = fit(&format!(" Export {scope} as {format}"), width);
+    line(
+        frame,
+        area,
+        0,
+        styled(title, ACCENT.add_modifier(Modifier::BOLD)),
+    );
+    let notes = u16::from(!export.warnings.is_empty());
+    let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2 - notes);
+    match &export.lines {
+        None => line(frame, body, 0, styled(" Rendering...", DIM)),
+        Some(Err(error)) => {
+            for (row, text) in wrap(error, width.saturating_sub(2)).into_iter().enumerate() {
+                line(frame, body, row as u16, styled(format!(" {text}"), ERROR));
+            }
+        }
+        Some(Ok(lines)) => {
+            let height = usize::from(body.height);
+            export.scroll = export.scroll.min(lines.len().saturating_sub(height));
+            for (row, text) in lines.iter().skip(export.scroll).take(height).enumerate() {
+                line(frame, body, row as u16, fit(text, width));
+            }
+        }
+    }
+    if let Some(first) = export.warnings.first() {
+        let more = match export.warnings.len() {
+            1 => String::new(),
+            count => format!(" (and {} more)", count - 1),
+        };
+        let text = fit(&format!(" Note: {first}{more}"), width);
+        line(frame, area, area.height - 1, styled(text, WARNING));
+    }
+    if let Some(form) = &export.save {
+        save(frame, area, form);
+    }
+}
+
+fn save(frame: &mut Frame, area: Rect, form: &SaveForm) {
+    let inner = popup(frame, area, 72, 5, "Write to file");
+    let first = Rect::new(inner.x, inner.y, inner.width, 1);
+    input(frame, first, &form.path, !form.busy, Style::new());
+    let width = usize::from(inner.width);
+    if form.busy {
+        line(frame, inner, 2, styled("Writing...", DIM));
+    } else if let Some(error) = &form.error {
+        line(frame, inner, 2, styled(fit(error, width), WARNING));
+    }
+}
+
+// ---- Help ----
+
+fn help(frame: &mut Frame, area: Rect, app: &App, scroll: &mut usize) {
+    let width = usize::from(area.width);
+    let heading = |text: &str| styled(format!(" {text}"), ACCENT.add_modifier(Modifier::BOLD));
+    let entry = |keys: &str, text: &str| {
+        let keys = pad(keys, 20);
+        Line::from(fit(&format!("  {keys} {text}"), width))
+    };
+    let mut lines = vec![heading("Library")];
+    for action in Action::ALL {
+        let keys = app.keys.keys(*action);
+        let keys = if keys.is_empty() { "(none)" } else { &keys };
+        lines.push(entry(keys, action.help()));
+    }
+    lines.push(Line::default());
+    lines.push(heading("Editor"));
+    for (keys, text) in [
+        ("tab, down, enter", "Next field"),
+        ("shift-tab, up", "Previous field"),
+        ("ctrl-s, f2", "Save"),
+        ("esc", "Cancel; asks first when there are changes"),
+        ("ctrl-u, ctrl-k", "Delete to the start or end of the line"),
+        ("ctrl-w", "Delete a word"),
+    ] {
+        lines.push(entry(keys, text));
+    }
+    lines.push(Line::default());
+    lines.push(heading("Commands"));
+    for (name, arguments, text) in super::app::COMMANDS {
+        let command = format!(":{name} {arguments}");
+        if command.len() > 20 {
+            lines.push(Line::from(fit(&format!("  {command}"), width)));
+            lines.push(entry("", text));
+        } else {
+            lines.push(entry(&command, text));
+        }
+    }
+    lines.push(Line::default());
+    lines.push(heading("Search"));
+    for (syntax, text) in [
+        (
+            "word \"a phrase\"",
+            "All terms must match; words match prefixes",
+        ),
+        ("author: title: key:", "Search one field"),
+        ("year:1980..1990", "A year or a range"),
+        ("type:book", "Type of reference"),
+        ("doi: arxiv: isbn:", "Exact identifier"),
+        ("has:pdf has:file", "References with files"),
+    ] {
+        lines.push(entry(syntax, text));
+    }
+    lines.push(Line::default());
+    let note = "Change keys in ~/.config/foli/keybindings.toml.";
+    lines.push(styled(fit(&format!(" {note}"), width), DIM));
+
+    *scroll = (*scroll).min(lines.len().saturating_sub(area.height.into()));
+    let visible: Vec<Line> = lines
+        .into_iter()
+        .skip(*scroll)
+        .take(area.height.into())
+        .collect();
+    frame.render_widget(Paragraph::new(visible), area);
+}

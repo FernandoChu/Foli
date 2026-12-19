@@ -1,24 +1,28 @@
 //! Command-line interface. No command prompts for input.
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
-use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use clap::{ArgGroup, Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
+use crate::attachments::{AttachOptions, Attached};
 use crate::config::{Config, Format, Paths};
 use crate::error::{Error, Kind, Result, Warning};
-use crate::fsutil;
 use crate::library::{Library, Outcome};
-use crate::model::{Item, Patch, TextField};
+use crate::model::{Attachment, Item, Patch, TextField};
 use crate::search::{Options, Sort};
+use crate::text::printable_lines;
+use crate::{fsutil, launch, tui};
 
 const SCHEMA_VERSION: u32 = 1;
 
-const ROOT_HELP: &str = r#"Items are selected by UUID, citation key or former citation key.
+const ROOT_HELP: &str = r#"Run `foli` without a command in a terminal to open the interactive interface.
+
+Items are selected by UUID, citation key or former citation key.
 
 With --json, stdout holds one object:
   {"schema_version":1,"data":{...},"warnings":[],"error":null}
@@ -74,9 +78,29 @@ const SEARCH_HELP: &str = r#"Words match prefixes in titles, names, abstracts, p
 Quoted phrases match whole words. All terms must match. Accents and case are ignored.
 
 Filters: title: author: year:2015 year:1980..1990 key: type: doi: arxiv: isbn: pmid:
+         has:pdf has:file
 
 Example:
   foli search 'author:knuth year:1980..1990 "computer programming"' --sort year --json"#;
+
+const ATTACH_HELP: &str = r#"Files outside the attachment directory (~/Library by default) are copied into it under a name
+built from the reference. Files already inside are linked in place and keep their name.
+Nothing is overwritten: an identical file is reused and a different one gets a number.
+Attaching the same contents again returns the existing attachment with "created": false.
+
+Examples:
+  foli attach ahrens2019 "./my paper.pdf"
+  foli attach ahrens2019 ./extra.pdf --label Supplement --json"#;
+
+const ATTACHMENT_HELP: &str = r#"ATTACHMENT is a UUID from `foli attachment list` or a position such as 1.
+
+Examples:
+  foli attachment list ahrens2019
+  foli attachment set ahrens2019 2 --primary
+  foli attachment relink ahrens2019 1 ~/Library/"moved here.pdf"
+  foli attachment rename ahrens2019 1 --dry-run
+
+No command deletes a file."#;
 
 #[derive(Parser)]
 #[command(name = "foli", version, about = "A personal, local-first reference manager", after_help = ROOT_HELP)]
@@ -154,6 +178,33 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
+    /// Attach a file to a reference
+    #[command(after_help = ATTACH_HELP)]
+    Attach {
+        item: String,
+        file: PathBuf,
+        /// Describe the file, as in "Supplement"; becomes part of a copy's name
+        #[arg(long)]
+        label: Option<String>,
+        /// Make this the file that `foli open` opens
+        #[arg(long)]
+        primary: bool,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// List and manage the files of a reference
+    #[command(after_help = ATTACHMENT_HELP)]
+    Attachment {
+        #[command(subcommand)]
+        command: AttachmentCommand,
+    },
+    /// Open an attached file in an external viewer
+    Open {
+        item: String,
+        /// UUID or position; the primary file when absent
+        #[arg(long, value_name = "ATTACHMENT")]
+        attachment: Option<String>,
+    },
     /// Move a reference to the trash
     Trash {
         item: String,
@@ -173,6 +224,47 @@ enum Command {
         /// Keep the target's values where the records differ
         #[arg(long)]
         keep_target: bool,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+}
+
+#[derive(Subcommand)]
+enum AttachmentCommand {
+    /// Show every file with its path and whether it changed or is missing
+    List { item: String },
+    /// Point an attachment at a file that was moved, renamed or replaced
+    Relink {
+        item: String,
+        attachment: String,
+        file: PathBuf,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Choose the primary file or change a label
+    #[command(group(ArgGroup::new("change").required(true).multiple(true)))]
+    Set {
+        item: String,
+        attachment: String,
+        #[arg(long, group = "change")]
+        primary: bool,
+        /// New label; an empty one removes it
+        #[arg(long, group = "change")]
+        label: Option<String>,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Rename a copy made by Foli after the current title, authors and year
+    Rename {
+        item: String,
+        attachment: String,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Remove an attachment from the reference, keeping the file
+    Remove {
+        item: String,
+        attachment: String,
         #[command(flatten)]
         write: WriteArgs,
     },
@@ -247,7 +339,12 @@ pub fn run() -> ExitCode {
             );
             return finish(Err(error), true);
         }
-        // The interactive interface arrives with Milestone 2.
+        if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            return match tui::run() {
+                Ok(code) => code,
+                Err(error) => finish(Err(error), false),
+            };
+        }
         eprint!("{}", Cli::command().render_help());
         return ExitCode::from(2);
     };
@@ -274,13 +371,24 @@ fn finish(result: Result<Response>, json: bool) -> ExitCode {
         });
         format!("{object}\n")
     } else {
+        // Metadata must not be able to send escape sequences to a terminal. Redirected output
+        // stays exact.
+        let shown = |text: String, terminal: bool| {
+            if terminal {
+                printable_lines(&text)
+            } else {
+                text
+            }
+        };
+        let terminal = std::io::stderr().is_terminal();
         for warning in &response.warnings {
-            eprintln!("warning: {} [{}]", warning.message, warning.code);
+            let line = format!("warning: {} [{}]", warning.message, warning.code);
+            eprintln!("{}", shown(line, terminal));
         }
         if let Some(error) = &response.error {
-            eprintln!("error: {error}");
+            eprintln!("{}", shown(format!("error: {error}"), terminal));
         }
-        response.text
+        shown(response.text, std::io::stdout().is_terminal())
     };
     // A closed pipe, as in `foli search | head`, is not an error.
     let _ = std::io::stdout().write_all(output.as_bytes());
@@ -323,6 +431,53 @@ fn execute(command: Command, json: bool) -> Result<Response> {
             let mut library = open(!write.dry_run)?;
             let outcome = library.update(&item, &patch, write.if_revision, write.dry_run)?;
             Ok(changed("Updated", outcome, write.dry_run))
+        }
+        Command::Attach {
+            item,
+            file,
+            label,
+            primary,
+            write,
+        } => {
+            let options = AttachOptions {
+                label,
+                primary,
+                if_revision: write.if_revision,
+                dry_run: write.dry_run,
+            };
+            let outcome = open(!write.dry_run)?.attach(&item, &file, &options)?;
+            let verb = if outcome.value.changed {
+                "Attached"
+            } else {
+                "Already attached:"
+            };
+            let created = outcome.value.created;
+            let mut response = attached(verb, outcome, write.dry_run);
+            response.data["created"] = json!(created);
+            if write.dry_run && created {
+                // The real run assigns a different UUID.
+                let planned = response.data["attachment"]["id"].take();
+                if let Some(files) = response.data["attachments"].as_array_mut() {
+                    for file in files.iter_mut().filter(|file| file["id"] == planned) {
+                        file["id"] = Value::Null;
+                    }
+                }
+            }
+            Ok(response)
+        }
+        Command::Attachment { command } => attachment(command),
+        Command::Open { item, attachment } => {
+            let library = open(false)?;
+            let item = library.show(&item)?;
+            let (attachment, path) = library.file_to_open(&item, attachment.as_deref())?;
+            launch::open_file(&library.config, &library.paths, &path)?;
+            let data = json!({
+                "id": item.id,
+                "key": item.key,
+                "attachment": attachment,
+                "path": path.to_string_lossy(),
+            });
+            Ok(Response::new(data, format!("Opened {}\n", path.display())))
         }
         Command::Trash { item, write } => {
             let mut library = open(!write.dry_run)?;
@@ -460,14 +615,7 @@ fn export(
         // `data.content` carries the bibliography when --json is used without --output.
         None => Response::new(json!({ "content": rendered.text }), rendered.text),
         Some(path) => {
-            if !force && path.symlink_metadata().is_ok() {
-                return Err(Error::conflict(
-                    "file_exists",
-                    format!("{} exists; pass --force to replace it", path.display()),
-                ));
-            }
-            let destination = fsutil::export_path(&Paths::from_env()?, path)?;
-            fsutil::write_atomic(&destination, rendered.text.as_bytes(), force)?;
+            fsutil::save_export(&Paths::from_env()?, path, &rendered.text, force)?;
             Response::new(
                 json!({ "path": path.to_string_lossy() }),
                 format!("Wrote {}\n", path.display()),
@@ -476,6 +624,126 @@ fn export(
     };
     response.warnings = rendered.warnings;
     Ok(response)
+}
+
+fn attachment(command: AttachmentCommand) -> Result<Response> {
+    match command {
+        AttachmentCommand::List { item } => {
+            let library = open(false)?;
+            let item = library.show(&item)?;
+            let mut files = Vec::new();
+            let mut text = String::new();
+            for (index, attachment) in item.attachments.iter().enumerate() {
+                let status = library.attachment_status(attachment)?;
+                let path = library.attachment_path(attachment)?;
+                let mut data = json!(attachment);
+                data["position"] = json!(index + 1);
+                data["absolute_path"] = json!(path.to_string_lossy());
+                data["status"] = json!(status);
+                files.push(data);
+                text.push_str(&format!(
+                    "{}\t{}\t{}\t{}\t{}\n",
+                    index + 1,
+                    if attachment.primary { "primary" } else { "-" },
+                    status.as_str(),
+                    attachment.label.as_deref().unwrap_or("-"),
+                    path.display()
+                ));
+            }
+            let data = json!({
+                "id": item.id,
+                "key": item.key,
+                "revision": item.revision,
+                "attachments": files,
+            });
+            Ok(Response::new(data, text))
+        }
+        AttachmentCommand::Relink {
+            item,
+            attachment,
+            file,
+            write,
+        } => {
+            let outcome = open(!write.dry_run)?.relink(
+                &item,
+                &attachment,
+                &file,
+                write.if_revision,
+                write.dry_run,
+            )?;
+            Ok(attached("Relinked", outcome, write.dry_run))
+        }
+        AttachmentCommand::Set {
+            item,
+            attachment,
+            primary,
+            label,
+            write,
+        } => {
+            let outcome = open(!write.dry_run)?.set_attachment(
+                &item,
+                &attachment,
+                primary,
+                label.as_deref().map(Some),
+                write.if_revision,
+                write.dry_run,
+            )?;
+            Ok(attached("Updated", outcome, write.dry_run))
+        }
+        AttachmentCommand::Rename {
+            item,
+            attachment,
+            write,
+        } => {
+            let outcome = open(!write.dry_run)?.rename_attachment(
+                &item,
+                &attachment,
+                write.if_revision,
+                write.dry_run,
+            )?;
+            Ok(attached("Renamed to", outcome, write.dry_run))
+        }
+        AttachmentCommand::Remove {
+            item,
+            attachment,
+            write,
+        } => {
+            let outcome = open(!write.dry_run)?.detach(
+                &item,
+                &attachment,
+                write.if_revision,
+                write.dry_run,
+            )?;
+            Ok(attached("Detached, file kept:", outcome, write.dry_run))
+        }
+    }
+}
+
+fn attached(verb: &str, outcome: Outcome<Attached>, dry_run: bool) -> Response {
+    let value = &outcome.value;
+    let mut data = item_data(&value.item, dry_run);
+    data["attachment"] = json!(value.attachment);
+    data["path"] = json!(value.path.to_string_lossy());
+    data["changed"] = json!(value.changed);
+    let prefix = if dry_run { "Dry run: " } else { "" };
+    let text = format!(
+        "{prefix}{verb} {} ({})\n",
+        value.path.display(),
+        value.item.key
+    );
+    Response::new(data, text).after(outcome)
+}
+
+/// One-line description used by `show`.
+fn file_summary(attachment: &Attachment) -> String {
+    let mut text = attachment.path.clone();
+    if let Some(label) = &attachment.label {
+        text.push_str(&format!(" [{label}]"));
+    }
+    if attachment.primary {
+        text.push_str(" (primary)");
+    }
+    text
 }
 
 fn read_patch(stdin: bool) -> Result<Patch> {
@@ -565,6 +833,9 @@ fn describe(item: &Item) -> String {
     }
     for (name, value) in &item.extra {
         lines.push(("extra", format!("{name}: {value}")));
+    }
+    for attachment in &item.attachments {
+        lines.push(("file", file_summary(attachment)));
     }
     if let Some(deleted) = &item.deleted_at {
         lines.push(("trashed", deleted.clone()));

@@ -149,7 +149,7 @@ fn invalid_input_and_missing_items_have_documented_exit_codes() {
         .run(&["add", "--json"])
         .expect_error(2, "invalid_input");
     sandbox
-        .run(&["search", "has:pdf", "--json"])
+        .run(&["search", "tag:thesis", "--json"])
         .expect_error(2, "invalid_input");
     sandbox
         .run(&["export", "--output", "-", "--json"])
@@ -196,7 +196,18 @@ fn help_is_available_and_no_command_shows_usage() {
             .contains("Exit codes")
     );
     for command in [
-        "add", "show", "update", "search", "cite", "export", "trash", "restore", "merge",
+        "add",
+        "show",
+        "update",
+        "search",
+        "cite",
+        "export",
+        "attach",
+        "attachment",
+        "open",
+        "trash",
+        "restore",
+        "merge",
     ] {
         assert!(
             sandbox

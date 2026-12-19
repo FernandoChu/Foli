@@ -4,7 +4,7 @@ Foli is a personal, Linux-first reference manager with an interactive terminal i
 
 Foli starts with an empty SQLite database. It can link individual files already in `~/Library`. It does not scan that directory on startup or depend on a Zotero installation, database, export or migration. Better BibTeX provides the inspiration for configurable citation keys. Exact compatibility with another application's output is outside the project scope.
 
-Milestone 1 is implemented. See the [CLI guide](README.md) for the commands available today. The TUI, attachments and online lookup are scheduled for later milestones.
+Milestones 1 and 2 are implemented. See the [user guide](README.md) for terminal controls, CLI commands and attachment settings. Identifier lookup and bibliography import are planned for Milestone 3.
 
 ## First usable release
 
@@ -243,10 +243,10 @@ Use `Esc` to return to the previous view. Bind `y` to copy the primary key immed
 
 ### Milestone 2 — Everyday TUI workflow
 
-- [ ] Build the results table, editor, search, sorting, key preview, multi-selection, clipboard actions and export preview. Add configurable bindings, command mode and help.
-- [ ] Support multiple attachments, naming, in-place linking, relinking and external viewers in both interfaces. Include CLI `attach` and `open`. Test collisions, externally annotated files, paths with spaces and a moved attachment directory.
-- [ ] Run concurrent CLI and TUI edits. Verify automatic refresh, rejection of stale revisions, preservation of unsaved changes and a current global bibliography.
-- [ ] Launch `foli`, create a record, attach and open a test PDF, find it by surname, copy the key and verify the generated bibliography. Test terminal resizing and restoration on exit or error.
+- [x] Build the results table, editor, search, sorting, key preview, multi-selection, clipboard actions and export preview. Add configurable bindings, command mode and help.
+- [x] Support multiple attachments, naming, in-place linking, relinking and external viewers in both interfaces. Include CLI `attach` and `open`. Test collisions, externally annotated files, paths with spaces and a moved attachment directory.
+- [x] Run concurrent CLI and TUI edits. Verify automatic refresh, rejection of stale revisions, preservation of unsaved changes and a current global bibliography.
+- [x] Launch `foli`, create a record, attach and open a test PDF, find it by surname, copy the key and verify the generated bibliography. Test terminal resizing and restoration on exit or error.
 
 ### Milestone 3 — Import and review
 
