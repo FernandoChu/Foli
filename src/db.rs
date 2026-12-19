@@ -14,6 +14,7 @@ use crate::error::{Error, Kind, Result};
 const MIGRATIONS: &[&str] = &[
     include_str!("schema/001_initial.sql"),
     include_str!("schema/002_attachments.sql"),
+    include_str!("schema/003_imports.sql"),
 ];
 
 /// Held for one mutation and its file finalization. The kernel releases it if the process dies.

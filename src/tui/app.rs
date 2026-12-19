@@ -21,9 +21,16 @@ use crate::library::Library;
 use crate::model::{Item, Scheme, TextField, bare_doi};
 use crate::search::{Options, Sort};
 
+pub(super) mod review;
+use review::Review;
+
 /// Commands for `:`, with their arguments and a description.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
-    ("add", "", "Add a reference"),
+    ("add", "[ID]", "Add a reference"),
+    ("import", "[ID]", "Import identifiers or a bibliography"),
+    ("fetch", "", "Review fresh metadata"),
+    ("formula", "", "Edit the citation key formula"),
+    ("regenerate", "", "Preview key changes"),
     ("attach", "[FILE]", "Attach a file"),
     ("copy", "[key|cite|biblatex|bibtex|doi|url|path]", "Copy"),
     ("details", "", "Show or hide details"),
@@ -58,6 +65,7 @@ pub enum Mode {
     Help { scroll: usize },
     Copy,
     Editor(Box<Editor>),
+    Review(Box<Review>),
     Attach(Box<AttachForm>),
     Files(Box<Files>),
     Export(Box<Export>),
@@ -176,6 +184,7 @@ pub struct App {
     version: i64,
     requests: u64,
     saved_preferences: Preferences,
+    editing_batch: Option<review::List>,
     pub quit: bool,
 }
 
@@ -211,6 +220,7 @@ impl App {
             pressed: Vec::new(),
             requests: 0,
             saved_preferences: preferences,
+            editing_batch: None,
             quit: false,
         };
         app.refresh();
@@ -250,6 +260,9 @@ impl App {
     }
 
     pub fn working(&self) -> usize {
+        if self.quit {
+            return self.jobs.pending_on_exit();
+        }
         self.jobs.pending()
     }
 
@@ -341,7 +354,7 @@ impl App {
 
     fn refresh_mode(&mut self) {
         match &mut self.mode {
-            Mode::Editor(editor) if !editor.saving => {
+            Mode::Editor(editor) if !editor.saving && self.editing_batch.is_none() => {
                 if let Some(base) = &editor.base {
                     editor.outdated = !self
                         .library
@@ -424,6 +437,9 @@ impl App {
 
     /// Wait for a job and handle its result. Returns false once nothing is pending.
     pub fn wait_for_job(&mut self, limit: Duration) -> bool {
+        if self.working() == 0 {
+            return false;
+        }
         match self.jobs.wait(limit) {
             Some(done) => {
                 self.finish(done);
@@ -435,6 +451,7 @@ impl App {
 
     fn finish(&mut self, done: Done) {
         match done {
+            Done::Review { request, result } => self.finish_review(request, *result),
             Done::Saved { created, result } => self.finish_save(created, result),
             Done::Attached { form, result } => match result {
                 Ok(report) => self.finish_report(report),
@@ -474,6 +491,11 @@ impl App {
             }
             Done::ExportWritten(result) => self.finish_export(result),
             Done::Crashed => {
+                if let Mode::Review(screen) = &self.mode
+                    && let Review::Waiting { request, .. } = **screen
+                {
+                    self.finish_review(request, Err(crashed()));
+                }
                 if let Mode::Editor(editor) = &mut self.mode {
                     editor.saving = false;
                 }
@@ -577,6 +599,18 @@ impl App {
                 input.insert(text.trim_end_matches(['\r', '\n']));
                 self.mode = Mode::Command { input };
             }
+            Mode::Review(screen) => self.paste_review(screen, text),
+            Mode::Editor(editor)
+                if editor.base.is_none()
+                    && !editor.dirty()
+                    && editor.active == 1
+                    && self.editing_batch.is_none()
+                    && !editor.saving
+                    && (crate::library::imports::looks_like_bib(text)
+                        || text.lines().any(|s| crate::providers::identify(s).is_ok())) =>
+            {
+                self.import_input(text)
+            }
             Mode::Editor(mut editor) => {
                 let field = editor.field_mut();
                 let editable = !field.locked && field.id != FieldId::Type;
@@ -632,6 +666,7 @@ impl App {
             Mode::Command { input } => self.command_key(input, key),
             Mode::Help { scroll } => self.help_key(scroll, key),
             Mode::Copy => self.copy_key(key),
+            Mode::Review(screen) => self.review_key(screen, key),
             Mode::Editor(editor) => self.editor_key(editor, key),
             Mode::Attach(form) => self.attach_key(form, key),
             Mode::Files(files) => self.files_key(files, key),
@@ -688,6 +723,8 @@ impl App {
                 self.refresh();
             }
             Action::Details => self.details = !self.details,
+            Action::Import => self.import_input(""),
+            Action::Fetch => self.fetch(),
             Action::Add => self.open_editor(Editor::new()),
             Action::Edit => {
                 if let Some(item) = self.require_current() {
@@ -733,6 +770,13 @@ impl App {
                 }
             }
             Action::Refresh => {
+                match Config::load(&self.paths) {
+                    Ok(config) => {
+                        self.jobs.set_formula(config.citekeys.formula.clone());
+                        self.library.config.citekeys = config.citekeys;
+                    }
+                    Err(error) => return self.error(error.message),
+                }
                 self.refresh();
                 self.info("Reloaded");
             }
@@ -821,14 +865,27 @@ impl App {
         let rest = rest.trim();
         let takes_argument = matches!(
             name,
-            "attach" | "copy" | "export" | "open" | "search" | "select" | "sort" | "width"
+            "add"
+                | "import"
+                | "attach"
+                | "copy"
+                | "export"
+                | "open"
+                | "search"
+                | "select"
+                | "sort"
+                | "width"
         );
         if !rest.is_empty() && !takes_argument {
             return self.error(format!(":{name} takes no argument"));
         }
         match name {
             "" => {}
-            "add" => self.run(Action::Add),
+            "add" if rest.is_empty() => self.run(Action::Add),
+            "add" | "import" => self.import_input(rest),
+            "fetch" => self.fetch(),
+            "formula" => self.formula(false),
+            "regenerate" => self.formula(true),
             "edit" => self.run(Action::Edit),
             "attach" => self.open_attach(rest),
             "files" => self.run(Action::Files),
@@ -993,10 +1050,14 @@ impl App {
         }
         if let Some(prompt) = editor.prompt {
             match (prompt, key.code) {
-                (Prompt::Discard, KeyCode::Char('y')) => return,
+                (Prompt::Discard, KeyCode::Char('y')) => return self.close_editor(),
                 (Prompt::Discard, KeyCode::Char('s')) => {
                     editor.prompt = None;
                     return self.save(editor);
+                }
+                (Prompt::Overrides, KeyCode::Char(choice @ ('k' | 'd'))) => {
+                    editor.prompt = None;
+                    return self.save_with_overrides(editor, Some(choice == 'k'));
                 }
                 (Prompt::Conflict, KeyCode::Char(choice @ ('r' | 'l'))) => {
                     let id = editor.base.as_ref().map(|item| item.id.clone());
@@ -1026,7 +1087,7 @@ impl App {
         match key.code {
             KeyCode::Esc => {
                 if !editor.dirty() {
-                    return;
+                    return self.close_editor();
                 }
                 editor.prompt = Some(Prompt::Discard);
             }
@@ -1054,25 +1115,56 @@ impl App {
         self.mode = Mode::Editor(editor);
     }
 
-    fn save(&mut self, mut editor: Box<Editor>) {
-        if editor.base.is_some() && !editor.dirty() {
+    fn save(&mut self, editor: Box<Editor>) {
+        self.save_with_overrides(editor, None)
+    }
+
+    fn save_with_overrides(&mut self, mut editor: Box<Editor>, keep: Option<bool>) {
+        let mut patch = match editor.patch() {
+            Ok(patch) => patch,
+            Err(e) => {
+                editor.error = Some(e.message);
+                self.mode = Mode::Editor(editor);
+                return;
+            }
+        };
+        if let Some(mut after) = editor.base.clone()
+            && after.apply(&patch).is_ok()
+        {
+            let mut stale = Vec::new();
+            for (&field, value) in &after.overrides {
+                if value.stale {
+                    stale.push(field.as_str());
+                    if let Some(keep) = keep {
+                        patch
+                            .overrides
+                            .insert(field, keep.then(|| value.latex.clone()));
+                    }
+                }
+            }
+            if !stale.is_empty() && keep.is_none() {
+                editor.prompt = Some(Prompt::Overrides);
+                editor.error = Some(format!("Stale LaTeX overrides for {}", stale.join(", ")));
+                self.mode = Mode::Editor(editor);
+                return;
+            }
+        }
+        if self.editing_batch.is_some() {
+            return self.amend_draft(patch);
+        }
+        if editor.base.is_some() && !editor.dirty() && keep.is_none() {
             self.info("Nothing changed");
             return;
         }
-        match editor.patch() {
-            Ok(patch) => {
-                editor.saving = true;
-                self.jobs.start(match &editor.base {
-                    None => Job::Add(patch),
-                    Some(item) => Job::Update {
-                        id: item.id.clone(),
-                        revision: item.revision,
-                        patch,
-                    },
-                });
-            }
-            Err(error) => editor.error = Some(error.message),
-        }
+        editor.saving = true;
+        self.jobs.start(match &editor.base {
+            None => Job::Add(patch),
+            Some(item) => Job::Update {
+                id: item.id.clone(),
+                revision: item.revision,
+                patch,
+            },
+        });
         self.mode = Mode::Editor(editor);
     }
 

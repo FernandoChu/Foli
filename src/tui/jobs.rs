@@ -7,7 +7,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::app::AttachForm;
+use super::app::{
+    AttachForm,
+    review::{Task, Update},
+};
 use crate::attachments::{AttachOptions, Attached};
 use crate::bib::Rendered;
 use crate::config::{Config, Format, Paths};
@@ -18,6 +21,10 @@ use crate::{fsutil, launch};
 
 #[derive(Debug)]
 pub enum Job {
+    Review {
+        request: u64,
+        task: Box<Task>,
+    },
     Add(Patch),
     Update {
         id: String,
@@ -71,6 +78,10 @@ pub struct Report {
 
 #[derive(Debug)]
 pub enum Done {
+    Review {
+        request: u64,
+        result: Box<Result<Update>>,
+    },
     /// `created` is false when an identifier already belongs to another reference.
     Saved {
         created: bool,
@@ -94,11 +105,12 @@ pub enum Done {
 pub struct Jobs {
     paths: Paths,
     config: Config,
-    sender: Sender<Done>,
-    receiver: Receiver<Done>,
+    sender: Sender<(bool, Done)>,
+    receiver: Receiver<(bool, Done)>,
     threads: Vec<JoinHandle<()>>,
     /// Jobs whose result has not been received yet.
     pending: usize,
+    previews: usize,
 }
 
 impl Jobs {
@@ -111,18 +123,31 @@ impl Jobs {
             receiver,
             threads: Vec::new(),
             pending: 0,
+            previews: 0,
         }
+    }
+
+    pub fn set_formula(&mut self, text: String) {
+        self.config.citekeys.formula = text;
     }
 
     pub fn start(&mut self, job: Job) {
         let (paths, config) = (self.paths.clone(), self.config.clone());
         let sender = self.sender.clone();
         self.threads.retain(|thread| !thread.is_finished());
+        let preview = matches!(&job,Job::Review{task,..} if !task.writing());
+        self.previews += usize::from(preview);
         self.pending += 1;
         self.threads.push(std::thread::spawn(move || {
             let done = catch_unwind(AssertUnwindSafe(|| run(job, paths, config)));
-            let _ = sender.send(done.unwrap_or(Done::Crashed));
+            let _ = sender.send((preview, done.unwrap_or(Done::Crashed)));
         }));
+    }
+
+    /// A discarded lookup can finish after Esc. It has no side effects,
+    /// so it should never hold up quitting or finishing a pending save.
+    pub fn pending_on_exit(&self) -> usize {
+        self.pending - self.previews
     }
 
     pub fn pending(&self) -> usize {
@@ -130,7 +155,8 @@ impl Jobs {
     }
 
     pub fn poll(&mut self) -> Option<Done> {
-        let done = self.receiver.try_recv().ok()?;
+        let (preview, done) = self.receiver.try_recv().ok()?;
+        self.previews -= usize::from(preview);
         self.pending -= 1;
         Some(done)
     }
@@ -139,7 +165,8 @@ impl Jobs {
         if self.pending == 0 {
             return None;
         }
-        let done = self.receiver.recv_timeout(limit).ok()?;
+        let (preview, done) = self.receiver.recv_timeout(limit).ok()?;
+        self.previews -= usize::from(preview);
         self.pending -= 1;
         Some(done)
     }
@@ -148,6 +175,10 @@ impl Jobs {
 fn run(job: Job, paths: Paths, config: Config) -> Done {
     let open = |write: bool| Library::open(paths.clone(), config.clone(), write);
     match job {
+        Job::Review { request, task } => Done::Review {
+            request,
+            result: Box::new(open(task.writing()).and_then(|mut lib| task.run(&mut lib))),
+        },
         Job::Add(patch) => {
             let result = open(true).and_then(|mut library| library.add(&patch, false));
             let created = result

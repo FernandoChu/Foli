@@ -18,6 +18,9 @@ use crate::search::{Options, Sort};
 use crate::text::printable_lines;
 use crate::{fsutil, launch, tui};
 
+mod imports;
+use imports::InputFormat;
+
 const SCHEMA_VERSION: u32 = 1;
 
 const ROOT_HELP: &str = r#"Run `foli` without a command in a terminal to open the interactive interface.
@@ -35,7 +38,7 @@ Exit codes:
   2  invalid input or configuration
   3  item not found
   4  conflict or busy library
-  5  saved, but a follow-up step such as the automatic export failed"#;
+  5  some entries failed or a saved change needs a follow-up step"#;
 
 const ADD_HELP: &str = r#"Example:
   printf '%s' '{
@@ -114,9 +117,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Add a reference from JSON on stdin
+    /// Add a DOI, arXiv ID or URL, or read manual JSON with --stdin
     #[command(after_help = ADD_HELP)]
     Add {
+        #[arg(conflicts_with = "stdin")]
+        identifier: Option<String>,
         /// Read one JSON object from stdin
         #[arg(long)]
         stdin: bool,
@@ -124,6 +129,42 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Import BibTeX, BibLaTeX, or one DOI or arXiv ID per line
+    Import {
+        #[arg(long, value_enum, default_value_t)]
+        format: InputFormat,
+        #[arg(long, required = true)]
+        stdin: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Refresh provider metadata, protecting local edits
+    Refresh {
+        item: String,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Show or change the formula for future citation keys
+    Formula {
+        #[arg(long)]
+        set: Option<String>,
+        /// Preview the formula on this reference (repeatable)
+        #[arg(long = "id")]
+        ids: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Preview citation key changes. Pass --apply to rename and retain aliases
+    Regenerate {
+        #[arg(required = true)]
+        items: Vec<String>,
+        #[arg(long, conflicts_with = "dry_run")]
+        apply: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Show saved import sources (use --json for raw responses)
+    History { item: String },
     /// Show one reference
     Show { item: String },
     /// Change some fields of a reference from JSON on stdin
@@ -403,7 +444,22 @@ fn open(write: bool) -> Result<Library> {
 
 fn execute(command: Command, json: bool) -> Result<Response> {
     match command {
-        Command::Add { stdin, dry_run } => {
+        Command::Import {
+            format, dry_run, ..
+        } => imports::batch(format, dry_run),
+        Command::Refresh { item, write } => imports::refresh(&item, write),
+        Command::Formula { set, ids, dry_run } => imports::formula(set, ids, dry_run),
+        Command::Regenerate { items, apply, .. } => imports::regenerate(items, apply),
+        Command::Add {
+            identifier: Some(id),
+            dry_run,
+            ..
+        } => imports::identifier(&id, dry_run),
+        Command::Add {
+            identifier: None,
+            stdin,
+            dry_run,
+        } => {
             let patch = read_patch(stdin)?;
             let outcome = open(!dry_run)?.add(&patch, dry_run)?;
             let added = &outcome.value;
@@ -421,6 +477,20 @@ fn execute(command: Command, json: bool) -> Result<Response> {
                 text = format!("Would add {}\n", added.item.key);
             }
             Ok(Response::new(data, text).after(outcome))
+        }
+        Command::History { item } => {
+            let history = open(false)?.history(&item)?;
+            let text = history
+                .iter()
+                .map(|row| {
+                    format!(
+                        "{}  {}\n",
+                        row["fetched_at"].as_str().unwrap_or_default(),
+                        row["source"]["provider"].as_str().unwrap_or("metadata")
+                    )
+                })
+                .collect();
+            Ok(Response::new(json!({"history":history}), text))
         }
         Command::Show { item } => {
             let item = open(false)?.show(&item)?;

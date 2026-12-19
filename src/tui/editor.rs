@@ -44,6 +44,7 @@ impl Field {
 pub enum Prompt {
     /// Leave without saving?
     Discard,
+    Overrides,
     /// The record changed since it was opened.
     Conflict,
 }

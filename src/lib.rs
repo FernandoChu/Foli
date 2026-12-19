@@ -2,6 +2,7 @@
 
 pub mod attachments;
 pub mod bib;
+pub mod bib_import;
 pub mod citekey;
 pub mod cli;
 pub mod config;
@@ -11,6 +12,7 @@ pub mod fsutil;
 pub mod launch;
 pub mod library;
 pub mod model;
+pub mod providers;
 pub mod search;
 pub mod text;
 pub mod tui;

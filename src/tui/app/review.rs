@@ -1,0 +1,466 @@
+//! Review screens and their background operations. A late network result
+//! belongs to its request and must never replace a newer editor or review.
+use super::*;
+use crate::library::{
+    Added,
+    imports::{Draft, Refresh, looks_like_bib},
+    keys::KeyChange,
+};
+
+#[derive(Debug)]
+pub enum Review {
+    Input(Input),
+    Batch(List),
+    Metadata {
+        preview: Box<Refresh>,
+        scroll: usize,
+    },
+    Formula {
+        input: Input,
+        proposals: Result<Vec<KeyChange>>,
+        scroll: usize,
+    },
+    Regenerate {
+        changes: Vec<KeyChange>,
+        scroll: usize,
+    },
+    Waiting {
+        request: u64,
+        previous: Option<Box<Review>>,
+        writing: bool,
+    },
+}
+
+#[derive(Debug)]
+pub struct List {
+    pub rows: Vec<Row>,
+    pub cursor: usize,
+}
+
+#[derive(Debug)]
+pub struct Row {
+    pub draft: Draft,
+    pub result: Result<Added>,
+    pub selected: bool,
+    pub note: String,
+}
+
+impl List {
+    fn preview(library: &mut Library, drafts: Vec<Draft>) -> Result<Self> {
+        let outcome = library.import(&drafts, true)?;
+        let rows = drafts
+            .into_iter()
+            .zip(outcome.value)
+            .map(|(draft, result)| {
+                let mut note = String::new();
+                let mut selected = false;
+                if let Ok(added) = &result {
+                    note = outcome
+                        .warnings
+                        .iter()
+                        .filter(|w| w.item_id.as_ref() == Some(&added.item.id))
+                        .map(|w| w.message.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    selected = added.created && note.is_empty();
+                }
+                Row {
+                    draft,
+                    result,
+                    selected,
+                    note,
+                }
+            })
+            .collect();
+        Ok(Self { rows, cursor: 0 })
+    }
+}
+
+#[derive(Debug)]
+pub enum Task {
+    Lookup(String),
+    Recheck {
+        drafts: Vec<Draft>,
+        retry: Option<usize>,
+    },
+    Save(Vec<Draft>),
+    Fetch(String),
+    Apply(Box<Refresh>),
+    Rename(Vec<KeyChange>, String),
+    Formula(String),
+}
+
+#[derive(Debug)]
+pub enum Update {
+    Screen(Review),
+    Saved(String, Option<String>),
+    Formula(String),
+}
+
+impl Task {
+    pub fn writing(&self) -> bool {
+        matches!(
+            self,
+            Self::Save(_) | Self::Apply(_) | Self::Rename(..) | Self::Formula(_)
+        )
+    }
+    pub fn run(self, library: &mut Library) -> Result<Update> {
+        let done = |message: String, error: Option<Error>| {
+            Ok(Update::Saved(message, error.map(|e| e.message)))
+        };
+        match self {
+            Self::Lookup(input) => {
+                let drafts = library.prepare(&input, looks_like_bib(&input))?;
+                Ok(Update::Screen(Review::Batch(List::preview(
+                    library, drafts,
+                )?)))
+            }
+            Self::Recheck { mut drafts, retry } => {
+                if let Some(i) = retry
+                    && let Some(input) = &drafts[i].input
+                {
+                    drafts[i] = library.prepare(input, false)?.remove(0);
+                }
+                Ok(Update::Screen(Review::Batch(List::preview(
+                    library, drafts,
+                )?)))
+            }
+            Self::Save(drafts) => {
+                let outcome = library.import(&drafts, false)?;
+                let created = outcome
+                    .value
+                    .iter()
+                    .filter(|r| r.as_ref().is_ok_and(|a| a.created))
+                    .count();
+                let failed = outcome.value.iter().filter(|r| r.is_err()).count();
+                let kept = drafts.len() - created - failed;
+                let note = outcome.value.iter().find_map(|v| v.as_ref().err().cloned());
+                done(
+                    format!("Added {created}, existing {kept}, failed {failed}"),
+                    outcome.export_error.or(note),
+                )
+            }
+            Self::Fetch(id) => Ok(Update::Screen(Review::Metadata {
+                preview: Box::new(library.preview_refresh(&id)?),
+                scroll: 0,
+            })),
+            Self::Apply(preview) => {
+                let result = library.apply_refresh(&preview, false)?;
+                done(
+                    format!("Refreshed {}", preview.item.key),
+                    result.export_error,
+                )
+            }
+            Self::Rename(changes, formula) => {
+                let result = library.regenerate(&changes, &formula)?;
+                done(
+                    format!("Changed {} keys. Old keys remain aliases.", result.value),
+                    result.export_error,
+                )
+            }
+            Self::Formula(text) => {
+                library.save_formula(&text)?;
+                Ok(Update::Formula(text))
+            }
+        }
+    }
+}
+
+impl App {
+    fn review(&mut self, screen: Review) {
+        self.mode = Mode::Review(Box::new(screen));
+    }
+
+    fn start_review(&mut self, task: Task, previous: Option<Review>) {
+        self.requests += 1;
+        let request = self.requests;
+        self.review(Review::Waiting {
+            request,
+            previous: previous.map(Box::new),
+            writing: task.writing(),
+        });
+        self.jobs.start(Job::Review {
+            request,
+            task: Box::new(task),
+        });
+    }
+
+    pub(super) fn finish_review(&mut self, request: u64, result: Result<Update>) {
+        if !matches!(&self.mode,Mode::Review(mode) if matches!(**mode,Review::Waiting{request:id,..} if id==request))
+        {
+            if self.quit
+                && let Err(e) = result
+            {
+                self.error(e.message);
+            }
+            return;
+        }
+        let Mode::Review(wait) = std::mem::replace(&mut self.mode, Mode::Normal) else {
+            return;
+        };
+        let Review::Waiting { previous, .. } = *wait else {
+            return;
+        };
+        match result {
+            Ok(Update::Screen(mut screen)) => {
+                if let Review::Batch(new) = &mut screen
+                    && let Some(Review::Batch(old)) = previous.as_deref()
+                {
+                    new.cursor = old.cursor;
+                    let cursor = old.cursor;
+                    for (index, (new, old)) in new.rows.iter_mut().zip(&old.rows).enumerate() {
+                        if index != cursor
+                            && new.result.as_ref().is_ok_and(|a| a.created)
+                            && old.result.as_ref().is_ok_and(|a| a.created)
+                        {
+                            new.selected = old.selected;
+                        }
+                    }
+                }
+                self.review(screen)
+            }
+            Ok(Update::Saved(message, problem)) => {
+                self.refresh();
+                if let Some(problem) = problem {
+                    self.error(format!("{message}. {problem}"))
+                } else {
+                    self.info(message)
+                }
+            }
+            Ok(Update::Formula(text)) => {
+                self.library.config.citekeys.formula = text.clone();
+                self.jobs.set_formula(text);
+                self.info("Formula saved. Existing keys are unchanged.");
+            }
+            Err(e) => {
+                if let Some(prev) = previous {
+                    self.mode = Mode::Review(prev)
+                }
+                self.error(e.message);
+            }
+        }
+    }
+
+    pub(super) fn import_input(&mut self, text: &str) {
+        let mut field = Input::multiline("");
+        field.insert(text);
+        self.review(Review::Input(field));
+    }
+
+    pub(super) fn fetch(&mut self) {
+        if let Some(item) = self.require_current() {
+            self.start_review(Task::Fetch(item.id), None)
+        }
+    }
+
+    pub(super) fn formula(&mut self, rename: bool) {
+        let current = self.library.formula();
+        let proposals = self.library.preview_keys(&self.targets(), current);
+        if rename {
+            match proposals {
+                Ok(changes) if !changes.is_empty() => {
+                    self.review(Review::Regenerate { changes, scroll: 0 })
+                }
+                Ok(_) => self.info("Select a reference first"),
+                Err(e) => self.error(e.message),
+            }
+        } else {
+            self.review(Review::Formula {
+                input: Input::new(current),
+                proposals,
+                scroll: 0,
+            });
+        }
+    }
+
+    pub(super) fn paste_review(&mut self, mut screen: Box<Review>, text: &str) {
+        match screen.as_mut() {
+            Review::Input(input) => input.insert(text),
+            Review::Formula {
+                input,
+                proposals,
+                scroll,
+            } => {
+                input.insert(text.trim_end());
+                *proposals = self.library.preview_keys(&self.targets(), input.text());
+                *scroll = 0;
+            }
+            _ => {}
+        }
+        self.mode = Mode::Review(screen);
+    }
+
+    pub(super) fn review_key(&mut self, mut screen: Box<Review>, key: KeyEvent) {
+        let save = is_control(&key, 's') || key.code == KeyCode::F(2);
+        let scroll_by = |scroll: &mut usize, count: usize| {
+            *scroll = match key.code {
+                KeyCode::Down | KeyCode::Char('j') | KeyCode::PageDown => {
+                    (*scroll + 1).min(count.saturating_sub(1))
+                }
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::PageUp => scroll.saturating_sub(1),
+                _ => *scroll,
+            }
+        };
+        if key.code == KeyCode::Esc {
+            match *screen {
+                Review::Waiting { writing: true, .. } => self.mode = Mode::Review(screen),
+                Review::Waiting {
+                    previous: Some(prev),
+                    ..
+                } => self.mode = Mode::Review(prev),
+                _ => {}
+            }
+            return;
+        }
+        match screen.as_mut() {
+            Review::Waiting { .. } => {}
+            Review::Input(input) => {
+                if save || key.code == KeyCode::Enter && !key.modifiers.contains(KeyModifiers::ALT)
+                {
+                    let text = input.text().to_string();
+                    return self.start_review(Task::Lookup(text), Some(*screen));
+                }
+                input.key(key);
+            }
+            Review::Batch(list) => {
+                let row = &mut list.rows[list.cursor];
+                match key.code {
+                    _ if save => {
+                        let drafts: Vec<_> = list
+                            .rows
+                            .iter()
+                            .filter(|r| r.selected)
+                            .map(|r| {
+                                let mut draft = r.draft.clone();
+                                // Keep the reviewed key even if earlier rows were deselected.
+                                if let (Ok(p), Ok(a)) = (&mut draft.patch, &r.result) {
+                                    p.key = Some(a.item.key.clone());
+                                }
+                                draft
+                            })
+                            .collect();
+                        if drafts.is_empty() {
+                            self.info("Select a new reference with Space")
+                        } else {
+                            return self.start_review(Task::Save(drafts), Some(*screen));
+                        }
+                    }
+                    KeyCode::Char(' ') if row.result.as_ref().is_ok_and(|a| a.created) => {
+                        row.selected = !row.selected
+                    }
+                    KeyCode::Char('r') if row.draft.input.is_some() => {
+                        let drafts = list.rows.iter().map(|r| r.draft.clone()).collect();
+                        let retry = Some(list.cursor);
+                        return self.start_review(Task::Recheck { drafts, retry }, Some(*screen));
+                    }
+                    KeyCode::Char('e') | KeyCode::Enter => match editable(row) {
+                        Ok(editor) => {
+                            let Review::Batch(list) = *screen else {
+                                unreachable!()
+                            };
+                            self.editing_batch = Some(list);
+                            return self.open_editor(editor);
+                        }
+                        Err(e) => self.error(e.message),
+                    },
+                    _ => scroll_by(&mut list.cursor, list.rows.len()),
+                }
+            }
+            Review::Formula {
+                input,
+                proposals,
+                scroll,
+            } => {
+                if save && proposals.is_ok() {
+                    let text = input.text().to_string();
+                    return self.start_review(Task::Formula(text), Some(*screen));
+                }
+                if matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+                    scroll_by(scroll, proposals.as_ref().map_or(0, Vec::len))
+                } else if input.key(key) {
+                    *proposals = self.library.preview_keys(&self.targets(), input.text());
+                    *scroll = 0;
+                }
+            }
+            Review::Regenerate { changes, scroll } => {
+                if key.code == KeyCode::Char('y') {
+                    let task = Task::Rename(changes.clone(), self.library.formula().to_owned());
+                    return self.start_review(task, Some(*screen));
+                }
+                scroll_by(scroll, changes.len())
+            }
+            Review::Metadata { preview, scroll } => {
+                if save {
+                    let task = Task::Apply(preview.clone());
+                    return self.start_review(task, Some(*screen));
+                }
+                scroll_by(scroll, preview.changes.len() + preview.protected.len());
+            }
+        }
+        self.mode = Mode::Review(screen);
+    }
+
+    pub(super) fn close_editor(&mut self) {
+        if let Some(list) = self.editing_batch.take() {
+            self.review(Review::Batch(list))
+        }
+    }
+
+    pub(super) fn amend_draft(&mut self, update: crate::model::Patch) {
+        let mut list = self.editing_batch.take().unwrap();
+        let row = &mut list.rows[list.cursor];
+        let mut patch = row.draft.patch.clone().unwrap_or_default();
+        if update.item_type.is_some() {
+            patch.item_type = update.item_type
+        }
+        if update.contributors.is_some() {
+            patch.contributors = update.contributors
+        }
+        if update.identifiers.is_some() {
+            patch.identifiers = update.identifiers
+        }
+        if update.issued.is_some() {
+            patch.issued = update.issued;
+            patch.year = None
+        }
+        if update.key.is_some() {
+            patch.key = update.key
+        }
+        patch.text.extend(update.text);
+        patch.overrides.extend(update.overrides);
+        patch.extra.extend(update.extra);
+        row.draft.patch = Ok(patch);
+        let drafts = list.rows.iter().map(|r| r.draft.clone()).collect();
+        self.start_review(
+            Task::Recheck {
+                drafts,
+                retry: None,
+            },
+            Some(Review::Batch(list)),
+        );
+    }
+}
+
+fn editable(row: &Row) -> Result<Editor> {
+    if let Ok(added) = &row.result {
+        if !added.created {
+            return Err(Error::invalid(
+                "Existing reference. Edit it in the library.",
+            ));
+        }
+        return Ok(Editor::edit(added.item.clone()));
+    }
+    let Ok(patch) = &row.draft.patch else {
+        return Ok(Editor::new());
+    };
+    let mut item = Item::new(
+        String::new(),
+        patch
+            .item_type
+            .unwrap_or(crate::model::ItemType::JournalArticle),
+        String::new(),
+    );
+    item.apply(patch)?;
+    item.key = patch.key.clone().unwrap_or_default();
+    Ok(Editor::edit(item))
+}

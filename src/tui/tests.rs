@@ -456,3 +456,97 @@ fn every_screen_survives_small_and_resized_terminals() {
     session.terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
     session.shows("NORMAL");
 }
+
+#[test]
+fn key_review_changes_only_the_selected_records_after_confirmation() {
+    let mut session = Session::new(&[ONE, TWO]);
+    session.keys("ggvj:formula");
+    session.press(KeyCode::Enter);
+    session.control('u');
+    session.keys("invalid");
+    session.control('s');
+    session.shows("invalid citation key formula");
+    session.control('u');
+    session.keys("'fixed'");
+    session.shows("collision");
+    session.control('s');
+    session.finish_jobs();
+    session.shows("Formula saved");
+    assert_eq!(session.item("one").key, "one");
+    session.keys(":regenerate");
+    session.press(KeyCode::Enter);
+    session.shows("one -> fixed");
+    session.press(KeyCode::Esc);
+    assert_eq!(session.item("two").key, "two");
+    session.keys(":regenerate");
+    session.press(KeyCode::Enter);
+    session.keys("y");
+    session.finish_jobs();
+    assert_eq!(session.item("one").key, "fixed");
+    assert_eq!(session.item("two").key, "fixeda");
+}
+
+#[test]
+fn stale_latex_is_reviewed_before_saving() {
+    let mut session = Session::new(&[
+        r#"{"type":"book","title":"Test","key":"one","overrides":{"title":"{Test}"}}"#,
+    ]);
+    for (choice, suffix) in [("k", "1"), ("d", "2")] {
+        session.keys("e");
+        session.keys(suffix);
+        session.control('s');
+        session.shows("Stale LaTeX");
+        session.keys(choice);
+        session.finish_jobs();
+        let item = session.item("one");
+        assert!(item.title().ends_with(suffix));
+        assert_eq!(item.overrides.is_empty(), choice == "d");
+        assert!(item.overrides.values().all(|value| !value.stale));
+    }
+}
+
+#[test]
+fn paste_review_edit_retry_and_save_only_selected() {
+    let mut session = Session::new(&[]);
+    session.keys("a");
+    session.app.handle(Event::Paste(
+        "@book{bookA,title={Alpha}}\n@book{bookB,title={Beta}}".into(),
+    ));
+    session.shows("Import references");
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    session.shows("2 selected");
+    assert!(session.app.ids.is_empty());
+    session.keys(" je");
+    session.keys(" edited");
+    session.control('s');
+    session.finish_jobs();
+    session.shows("Beta edited");
+    session.shows("1 selected");
+    session.control('s');
+    session.finish_jobs();
+    assert_eq!(session.app.ids.len(), 1);
+    assert_eq!(session.item("bookB").title(), "Beta edited");
+    session.keys("i");
+    session.app.handle(Event::Paste("broken\ninvalid".into()));
+    session.press(KeyCode::Enter);
+    session.finish_jobs();
+    session.keys("jr");
+    session.finish_jobs();
+    session.shows("2 of 2");
+    session.shows("0 selected");
+    session.press(KeyCode::Esc);
+}
+
+#[test]
+fn an_abandoned_lookup_does_not_interrupt_manual_entry() {
+    let mut session = Session::new(&[]);
+    session.keys("i@book{one,title={Alpha}}");
+    session.press(KeyCode::Enter);
+    session.press(KeyCode::Esc);
+    session.press(KeyCode::Esc);
+    session.keys("aUnsaved work");
+    session.finish_jobs();
+    session.shows("Unsaved work");
+    assert!(session.app.ids.is_empty());
+}

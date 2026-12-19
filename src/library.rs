@@ -23,6 +23,9 @@ use crate::model::{
 };
 use crate::search;
 
+pub mod imports;
+pub mod keys;
+
 pub struct Library {
     pub(crate) connection: Connection,
     pub(crate) paths: Paths,
@@ -183,57 +186,8 @@ impl Library {
 
     /// Add a record, or return the existing one that shares a DOI or similar identifier.
     pub fn add(&mut self, patch: &Patch, dry_run: bool) -> Result<Outcome<Added>> {
-        let item_type = patch
-            .item_type
-            .ok_or_else(|| Error::invalid("'type' is required"))?;
         let formula = self.config.citekeys.formula.clone();
-        self.mutate(dry_run, |connection| {
-            let now = db::now(connection)?;
-            let mut item = Item::new(Uuid::new_v4().to_string(), item_type, now);
-            item.apply(patch)?;
-
-            let matches = duplicates(connection, &item)?;
-            if matches.len() > 1 {
-                return Err(Error::conflict(
-                    "ambiguous_match",
-                    "the identifiers belong to different existing items",
-                )
-                .details(json!({ "ids": matches })));
-            }
-            if let Some(id) = matches.first() {
-                let item = load(connection, id)?;
-                let mut warnings = Vec::new();
-                if item.deleted_at.is_some() {
-                    let message = format!("{} is in the trash; use `foli restore`", item.key);
-                    warnings.push(Warning::new("item_trashed", message, &item.id));
-                }
-                return Ok(Change {
-                    value: Added {
-                        item,
-                        created: false,
-                    },
-                    touched: Vec::new(),
-                    warnings,
-                });
-            }
-
-            let key = match &patch.key {
-                Some(key) => key.clone(),
-                None => generate_key(connection, &Formula::parse(&formula)?, &item)?,
-            };
-            if let Some(relations) = &patch.relations {
-                item.relations = resolve_relations(connection, &item.id, relations)?;
-            }
-            save(connection, &item, &key)?;
-            Ok(Change {
-                value: Added {
-                    item: load(connection, &item.id)?,
-                    created: true,
-                },
-                touched: vec![item.id],
-                warnings: Vec::new(),
-            })
-        })
+        self.mutate(dry_run, |connection| add_item(connection, patch, &formula))
     }
 
     pub fn update(
@@ -358,6 +312,7 @@ impl Library {
                 "DELETE FROM items_fts WHERE rowid = (SELECT seq FROM items WHERE id = ?1)",
                 [&source.id],
             )?;
+            connection.execute("UPDATE import_history SET item_id=?1 WHERE item_id=?2", [&item.id, &source.id])?;
             connection.execute("DELETE FROM items WHERE id = ?1", [&source.id])?;
 
             item.revision += 1;
@@ -606,6 +561,64 @@ pub(crate) fn require_revision(item: &Item, expected: Option<i64>) -> Result<()>
     }
 }
 
+fn existing(db: &Connection, id: &str) -> Result<Change<Added>> {
+    let item = load(db, id)?;
+    let mut warnings = Vec::new();
+    if item.deleted_at.is_some() {
+        warnings.push(Warning::new(
+            "item_trashed",
+            format!("{} is in the trash, use `foli restore`", item.key),
+            id,
+        ));
+    }
+    Ok(Change {
+        value: Added {
+            item,
+            created: false,
+        },
+        touched: vec![],
+        warnings,
+    })
+}
+
+fn add_item(connection: &Connection, patch: &Patch, formula: &str) -> Result<Change<Added>> {
+    let item_type = patch
+        .item_type
+        .ok_or_else(|| Error::invalid("'type' is required"))?;
+    let now = db::now(connection)?;
+    let mut item = Item::new(Uuid::new_v4().to_string(), item_type, now);
+    item.apply(patch)?;
+
+    let matches = duplicates(connection, &item)?;
+    if matches.len() > 1 {
+        return Err(Error::conflict(
+            "ambiguous_match",
+            "the identifiers belong to different existing items",
+        )
+        .details(json!({ "ids": matches })));
+    }
+    if let Some(id) = matches.first() {
+        return existing(connection, id);
+    }
+
+    let key = match &patch.key {
+        Some(key) => key.clone(),
+        None => generate_key(connection, &Formula::parse(formula)?, &item)?,
+    };
+    if let Some(relations) = &patch.relations {
+        item.relations = resolve_relations(connection, &item.id, relations)?;
+    }
+    save(connection, &item, &key)?;
+    Ok(Change {
+        value: Added {
+            item: load(connection, &item.id)?,
+            created: true,
+        },
+        touched: vec![item.id],
+        warnings: Vec::new(),
+    })
+}
+
 /// Save `item` as the next revision unless it equals `before`.
 fn finish_change(
     connection: &Connection,
@@ -614,6 +627,20 @@ fn finish_change(
     key: &str,
     warnings: Vec<Warning>,
 ) -> Result<Change<Changed>> {
+    let mut warnings = warnings;
+    for (field, value) in &item.overrides {
+        if value.stale {
+            warnings.push(Warning::new(
+                "stale_override",
+                format!(
+                    "{} has a stale LaTeX override for {}. Update or remove it to resume export.",
+                    before.key,
+                    field.as_str()
+                ),
+                &item.id,
+            ));
+        }
+    }
     let changed = item != *before || key != before.key;
     let mut touched = Vec::new();
     if changed {

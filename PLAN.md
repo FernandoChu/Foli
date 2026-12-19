@@ -4,7 +4,7 @@ Foli is a personal, Linux-first reference manager with an interactive terminal i
 
 Foli starts with an empty SQLite database. It can link individual files already in `~/Library`. It does not scan that directory on startup or depend on a Zotero installation, database, export or migration. Better BibTeX provides the inspiration for configurable citation keys. Exact compatibility with another application's output is outside the project scope.
 
-Milestones 1 and 2 are implemented. See the [user guide](README.md) for terminal controls, CLI commands and attachment settings. Identifier lookup and bibliography import are planned for Milestone 3.
+Milestones 1 through 3 are implemented. See the [user guide](README.md) for terminal controls, CLI commands, import and refresh workflows, and configuration. Milestone 4 covers recovery and the first usable release.
 
 ## First usable release
 
@@ -250,9 +250,9 @@ Use `Esc` to return to the previous view. Bind `y` to copy the primary key immed
 
 ### Milestone 3 — Import and review
 
-- [ ] Add DOI and arXiv lookup, offline BibTeX/BibLaTeX import, batch previews, duplicate review and metadata refresh in both interfaces. Test CLI `add` by identifier and `import --stdin`, including repeated requests and partial failures.
-- [ ] Test malformed entries, unavailable providers, mixed lookup results and out-of-order responses using offline fixtures. Verify that pasted records preserve supplied keys and LaTeX formatting.
-- [ ] Add formula editing with validation and preview, explicit key regeneration and warnings for stale field overrides.
+- [x] Add DOI and arXiv lookup, offline BibTeX/BibLaTeX import, batch previews, duplicate review and metadata refresh in both interfaces. Test CLI `add` by identifier and `import --stdin`, including repeated requests and partial failures.
+- [x] Test malformed entries, unavailable providers, mixed lookup results and out-of-order responses using offline fixtures. Verify that pasted records preserve supplied keys and LaTeX formatting.
+- [x] Add formula editing with validation and preview, explicit key regeneration and warnings for stale field overrides.
 
 ### Milestone 4 — Recovery and first usable release
 

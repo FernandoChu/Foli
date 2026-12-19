@@ -34,6 +34,9 @@ pub enum Formula {
 
 impl Formula {
     pub fn parse(text: &str) -> Result<Self> {
+        if text.len() > 4096 || text.matches('(').count() > 64 || text.matches('.').count() > 128 {
+            return Err(Error::config("citation key formula is too long or complex"));
+        }
         let mut parser = Parser {
             chars: text.chars().collect(),
             position: 0,

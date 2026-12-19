@@ -7,6 +7,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
+use super::app::review::Review;
 use super::app::{
     App, AttachForm, COPY_CHOICES, Columns, Export, Files, Mode, SaveForm, matching_commands,
 };
@@ -45,6 +46,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Full-screen modes replace the table. The others draw on top of it.
     let mut mode = std::mem::replace(&mut app.mode, Mode::Normal);
     match &mut mode {
+        Mode::Review(screen) => review(frame, main, screen),
         Mode::Help { scroll } => help(frame, main, app, scroll),
         Mode::Export(export) => preview(frame, main, export),
         Mode::Editor(_) => {}
@@ -439,6 +441,7 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
                     (Action::Help, "help"),
                     (Action::Quit, "quit"),
                     (Action::Add, "add"),
+                    (Action::Import, "import"),
                     (Action::Edit, "edit"),
                     (Action::Attach, "attach"),
                     (Action::Open, "open"),
@@ -455,12 +458,43 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
             let hints = hints.trim_end().to_string();
             (if app.visual() { "VISUAL" } else { "NORMAL" }, hints)
         }
+        Mode::Review(screen) => match screen.as_ref() {
+            Review::Waiting { writing, .. } => (
+                "BUSY",
+                if *writing {
+                    "Saving…"
+                } else {
+                    "Working…  Esc back"
+                }
+                .into(),
+            ),
+            Review::Input(_) => (
+                "IMPORT",
+                "Enter review  Alt-Enter new line  Esc cancel".into(),
+            ),
+            Review::Batch(_) => (
+                "REVIEW",
+                "Ctrl-S save  Space select  e edit  r retry  j/k move  Esc cancel".into(),
+            ),
+            Review::Metadata { .. } => (
+                "REFRESH",
+                "Ctrl-S apply changes  j/k scroll  Esc cancel".into(),
+            ),
+            Review::Formula { .. } => (
+                "FORMULA",
+                "Ctrl-S save  PgUp/PgDn scroll  Esc cancel".into(),
+            ),
+            Review::Regenerate { .. } => ("RENAME", "y confirm  j/k scroll  Esc cancel".into()),
+        },
         Mode::Help { .. } => ("HELP", "j/k scroll  Esc close".into()),
         Mode::Copy => ("COPY", "Choose what to copy  Esc cancel".into()),
         Mode::Editor(editor) => (
             "INSERT",
             match editor.prompt {
                 _ if editor.saving => "Saving...".into(),
+                Some(Prompt::Overrides) => {
+                    "k keep LaTeX  d discard stale overrides  Esc edit".into()
+                }
                 Some(Prompt::Discard) => "y discard  s save  Esc keep editing".into(),
                 Some(Prompt::Conflict) => {
                     "r combine with my changes  l drop mine  Esc keep editing".into()
@@ -605,6 +639,7 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
     };
     line(frame, notes, 1, hint);
     let (text, style) = match (editor.prompt, &editor.error) {
+        (Some(Prompt::Overrides), message) => (message.clone().unwrap_or_default(), WARNING),
         (Some(Prompt::Discard), _) => ("Discard your changes?".to_string(), WARNING),
         (Some(Prompt::Conflict), _) => (
             "Not saved: this reference was changed elsewhere.".to_string(),
@@ -867,4 +902,200 @@ fn help(frame: &mut Frame, area: Rect, app: &App, scroll: &mut usize) {
         .take(area.height.into())
         .collect();
     frame.render_widget(Paragraph::new(visible), area);
+}
+
+fn review(frame: &mut Frame, area: Rect, screen: &Review) {
+    let width = usize::from(area.width);
+    let height = usize::from(area.height);
+    let mut show = |row: usize, text: &str, style: Style| {
+        line(frame, area, row as u16, styled(fit(text, width), style))
+    };
+    match screen {
+        Review::Input(field) => {
+            show(0, "Import references", ACCENT);
+            show(
+                1,
+                "Paste BibTeX or BibLaTeX, or one DOI or arXiv ID per line.",
+                DIM,
+            );
+            let (lines, (row, col)) = field.wrapped(width);
+            let first = (row + 1).saturating_sub(height - 3);
+            for (i, text) in lines.iter().skip(first).take(height - 3).enumerate() {
+                show(3 + i, text, Style::new());
+            }
+            frame.set_cursor_position((area.x + col as u16, area.y + 3 + (row - first) as u16));
+        }
+        Review::Waiting { writing, .. } => show(
+            0,
+            if *writing {
+                "Saving changes…"
+            } else {
+                "Preparing review…"
+            },
+            ACCENT,
+        ),
+        Review::Batch(list) => {
+            let selected = list.rows.iter().filter(|r| r.selected).count();
+            show(
+                0,
+                &format!(
+                    "Import review   {} of {}   {selected} selected",
+                    list.cursor + 1,
+                    list.rows.len()
+                ),
+                ACCENT,
+            );
+            let visible = height - 5;
+            let first = (list.cursor + 1).saturating_sub(visible);
+            for (i, row) in list.rows.iter().enumerate().skip(first).take(visible) {
+                let text = match &row.result {
+                    Ok(added) => {
+                        let mark = if !added.created {
+                            "existing"
+                        } else if row.selected {
+                            "[x]"
+                        } else {
+                            "[ ]"
+                        };
+                        format!("{mark} {}  {}", added.item.key, added.item.title())
+                    }
+                    Err(error) => format!(
+                        "! {} {}",
+                        row.draft.input.as_deref().unwrap_or(""),
+                        error.message
+                    ),
+                };
+                let style = if i == list.cursor {
+                    REVERSED
+                } else if row.result.is_err() {
+                    ERROR
+                } else {
+                    Style::new()
+                };
+                show(i - first + 1, &text, style)
+            }
+            let row = &list.rows[list.cursor];
+            match &row.result {
+                Ok(a) => {
+                    let item = &a.item;
+                    show(
+                        height - 4,
+                        &format!(
+                            "{}   {}   {}",
+                            authors(item),
+                            year(item),
+                            item.item_type.as_str()
+                        ),
+                        BOLD,
+                    );
+                    show(height - 3, item.title(), Style::new());
+                    if let Some(id) = item.identifiers.first() {
+                        show(height - 2, &id.value, DIM)
+                    }
+                    let note = if row.note.is_empty() && !a.created {
+                        "Already in the library. No changes."
+                    } else {
+                        &row.note
+                    };
+                    show(height - 1, note, WARNING);
+                }
+                Err(e) => {
+                    for (i, text) in wrap(&e.message, width).iter().take(3).enumerate() {
+                        show(height - 4 + i, text, ERROR)
+                    }
+                    show(height - 1, "Press e for manual entry or correction.", DIM);
+                }
+            }
+        }
+        Review::Metadata { preview, scroll } => {
+            show(
+                0,
+                &format!(
+                    "Refresh {}   {} changes, {} protected",
+                    preview.item.key,
+                    preview.changes.len(),
+                    preview.protected.len()
+                ),
+                ACCENT,
+            );
+            show(
+                1,
+                "Protected values keep your edits. Only changes will be applied.",
+                DIM,
+            );
+            for (i, (label, diff)) in preview
+                .changes
+                .iter()
+                .map(|d| ("Change", d))
+                .chain(preview.protected.iter().map(|d| ("Protected", d)))
+                .skip(*scroll)
+                .take((height - 2) / 3)
+                .enumerate()
+            {
+                show(2 + 3 * i, &format!("{label}  {}", diff.field), BOLD);
+                show(3 + 3 * i, &format!("  Saved     {}", diff.target), DIM);
+                show(
+                    4 + 3 * i,
+                    &format!("  Provider  {}", diff.source),
+                    Style::new(),
+                );
+            }
+        }
+        Review::Formula {
+            input,
+            proposals,
+            scroll,
+        } => {
+            show(
+                0,
+                "Citation key formula   Existing keys stay unchanged.",
+                ACCENT,
+            );
+            let (text, col) = input.window(width);
+            show(2, &text, BOLD);
+            match proposals {
+                Err(e) => show(3, &e.message, ERROR),
+                Ok(changes) => {
+                    show(3, "Preview for the selection or current reference", DIM);
+                    key_changes(frame, area, changes, *scroll);
+                }
+            }
+            frame.set_cursor_position((area.x + col, area.y + 2));
+        }
+        Review::Regenerate { changes, scroll } => {
+            show(0, "Regenerate citation keys?", ACCENT);
+            show(
+                1,
+                "Check existing citations before renaming. Old keys stay as aliases.",
+                WARNING,
+            );
+            key_changes(frame, area, changes, *scroll)
+        }
+    }
+}
+
+fn key_changes(
+    frame: &mut Frame,
+    area: Rect,
+    changes: &[crate::library::keys::KeyChange],
+    scroll: usize,
+) {
+    for (i, c) in changes
+        .iter()
+        .skip(scroll)
+        .take(area.height as usize - 4)
+        .enumerate()
+    {
+        let label = if c.collision { "collision  " } else { "" };
+        let text = format!("{label}{} -> {}", c.old, c.new);
+        line(
+            frame,
+            area,
+            4 + i as u16,
+            styled(
+                fit(&text, area.width.into()),
+                if c.collision { WARNING } else { Style::new() },
+            ),
+        );
+    }
 }

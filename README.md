@@ -1,9 +1,9 @@
 # Foli
 
-A personal, local-first reference manager for Linux. Milestones 1 and 2 of [PLAN.md](PLAN.md) cover
-the core library, an interactive terminal interface, a command-line interface, attachments and
-BibTeX/BibLaTeX export. Everything works offline. Identifier lookup and bibliography import are not
-built yet.
+Foli is a personal reference manager for Linux with an interactive terminal interface and a CLI.
+Look up papers by DOI or arXiv ID, paste a bibliography, organize attachments and maintain a
+BibLaTeX or BibTeX file. Only identifier lookup and metadata refresh need a network connection.
+[PLAN.md](PLAN.md) tracks the milestones. Automatic PDF retrieval is planned for Milestone 5.
 
 ## Build and test
 
@@ -36,7 +36,9 @@ shows the main keys and `?` lists all of them.
 | `j` / `k`, `gg` / `G`, `Ctrl-D` / `Ctrl-U` | Move by row, to the ends, by page |
 | `/` | Search as you type. `Enter` keeps the search and `Esc` cancels it |
 | `s` / `S` | Sort by the next column / reverse the order |
-| `a` / `e` | Add / edit a reference |
+| `a` / `e` | Add manually / edit a reference |
+| `i` | Paste identifiers or bibliography entries for review |
+| `R` / `r` | Fetch new metadata / reload the local library and key formula |
 | `f` / `F` | Attach a file / list, open and manage files |
 | `Enter` | Open the primary file |
 | `y` / `Y` | Copy the citation key / choose what to copy |
@@ -62,6 +64,33 @@ and less common `extra` data can only be changed with `foli update`.
 Changes made by the CLI or another window appear within about half a second. If a reference changes
 while you are editing it, your text stays and saving asks whether to combine both versions. Fields
 that changed on both sides are marked with `!`.
+
+### Import and review
+
+Press `i` or enter `:import`. Paste a DOI, an arXiv ID, a list of identifiers (one per line),
+or a block of BibTeX or BibLaTeX. Press `Enter` to preview. Pasting a bibliography or identifiers
+into the empty title of a new reference also opens this screen.
+
+- Move with `j` and `k`. Use `Space` to include or exclude a new reference.
+- Press `e` to edit a candidate, resolve a key conflict or fill in a failed lookup manually.
+  Press `Ctrl-S` to return to the preview. Press `r` to retry the highlighted identifier.
+- Exact matches keep their existing record. Possible matches by title, first author and year
+  start unchecked. Select them explicitly to keep a separate reference.
+- Press `Ctrl-S` in the review screen to save the checked entries or `Esc` to cancel.
+  Use `f` to attach a local file after import.
+
+Press `R` on a reference to compare its metadata with the provider. Foli protects fields that
+differ from the previous provider snapshot and fields with LaTeX overrides. For a manual or
+bibliography record, the first refresh fills gaps. Press `Ctrl-S` to apply the changes.
+If you edit a field and its LaTeX override becomes stale, choose `k` to keep the LaTeX,
+`d` to discard stale overrides, or `Esc` to edit further.
+
+### Citation key review
+
+Run `:formula` to edit the formula with a live preview for the current reference or selection.
+`Ctrl-U` clears text back to the start. `Ctrl-S` saves a valid formula for future additions.
+Use `:regenerate` separately to preview renames. Check existing citations before pressing `y`.
+Foli retains the old keys as aliases. Press `Esc` to cancel either operation.
 
 ## Command line
 
@@ -91,6 +120,52 @@ For automation, pass `--json` to receive an object with `schema_version`, `data`
 and `error`. Use `data.id` to select a record and `--if-revision` with the last observed
 `data.revision` when updating it. A stale revision produces exit code 4. Preview changes
 with `--dry-run`, which uses an in-memory copy of the library.
+
+### Import and refresh from a script
+
+```sh
+foli add 10.1038/nature14539 --json
+foli add https://arxiv.org/abs/1706.03762 --json
+printf '%s\n' '1706.03762' '10.1038/nature14539' | foli import --format identifiers --stdin --json
+foli import --format biblatex --stdin --dry-run --json < papers.bib
+foli import --format biblatex --stdin --json < papers.bib
+```
+
+`import` accepts `auto` (default), `identifiers`, `bibtex` and `biblatex`. Both bibliography
+options use the same offline parser. Identifier previews contact providers for new IDs.
+An exact identifier repeat returns the existing item with `created: false`. Foli also recognizes
+unchanged bibliography entries without an identifier. Different arXiv versions share one record.
+
+Batch JSON includes `data.created`, `data.failed` and `data.results` in input order. Each row
+has a zero-based `index`, `input` (null for bibliography entries), and either `data` or `error`.
+On mixed success, the exit code is 5. Check each result before retrying. A failed automatic export
+also returns 5 and leaves the saved records available. A dry run writes nothing.
+
+Use the UUID from `data.id` or an existing citation key as `$id` in these examples.
+
+```sh
+foli history "$id" --json
+foli refresh "$id" --dry-run --json
+foli refresh "$id" --if-revision "$revision" --json
+foli formula --set "auth.lower + year" --id "$id" --dry-run
+foli formula --set "auth.lower + year"
+foli regenerate "$id" --json
+foli regenerate "$id" --apply --json
+```
+
+Use the revision from the last `show` as `$revision`. A refresh reports `changes` and
+`protected` fields. Each comparison has the field name, the saved value in `target` and
+the proposed value in `source`. `history --json` includes original entries and provider responses.
+These can contain private data, including file paths in imported bibliographies.
+
+### Bibliography support
+
+Foli preserves supplied keys, converts names and accents to Unicode, and retains math and protected
+capitalization as LaTeX overrides. It supports `@string` definitions and one level of `crossref`.
+Unrecognized entry types use the closest Foli type. Undefined macros remain literal, `xdata` is
+not expanded and `ids` does not register extra aliases. Some formatting in fields such as
+`note` and `series` is lost on export. Check the warnings and use `history` for the original text.
+Review imported TeX before compiling it, particularly when the bibliography came from someone else.
 
 ## Behavior worth knowing
 
@@ -154,7 +229,7 @@ command = ["xclip", "-selection", "clipboard"]
 
 Change keys in `~/.config/foli/keybindings.toml`. A listed action gets exactly the given keys, and an
 empty list disables it. Press `?` to see every action. The names are `down`, `up`, `page_down`,
-`page_up`, `first`, `last`, `search`, `sort`, `reverse`, `details`, `add`, `edit`, `attach`, `files`,
+`page_up`, `first`, `last`, `search`, `sort`, `reverse`, `details`, `add`, `import`, `fetch`, `edit`, `attach`, `files`,
 `open`, `copy_key`, `copy_menu`, `export`, `visual`, `toggle`, `clear`, `refresh`, `command`, `help`
 and `quit`. Keys inside the editor and dialogs are fixed.
 

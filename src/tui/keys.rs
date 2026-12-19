@@ -44,6 +44,8 @@ actions! {
     Sort "sort" ["s"] "Sort by the next column";
     Reverse "reverse" ["S"] "Reverse the sort order";
     Details "details" ["tab"] "Show or hide details";
+    Import "import" ["i"] "Import DOI, arXiv or bibliography";
+    Fetch "fetch" ["R"] "Review fresh provider metadata";
     Add "add" ["a"] "Add a reference";
     Edit "edit" ["e"] "Edit the reference";
     Attach "attach" ["f"] "Attach a file";
