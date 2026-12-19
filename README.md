@@ -1,14 +1,15 @@
 # Foli
 
 Foli is a personal reference manager for Linux with an interactive terminal interface and a CLI.
-Look up papers by DOI or arXiv ID, paste a bibliography, organize attachments and maintain a
+Look up records by DOI, arXiv ID, ISBN or PMID, organize collections and attachments, and maintain a
 BibLaTeX or BibTeX file. Identifier lookup, metadata refresh and PDF retrieval need a network connection.
 [PLAN.md](PLAN.md) tracks the milestones. See [PDF downloads](#pdf-downloads) for provider settings.
 
 ## Build and test
 
 Foli needs stable Rust 1.89 or later and a C compiler for the bundled SQLite.
-For PDF downloads, put Poppler’s `pdfinfo` on your PATH. Other features work without it.
+PDF downloads use Poppler’s `pdfinfo`. PDF indexing and DOI extraction use `pdftotext`.
+Both commands are optional. Put them on your PATH to enable those features.
 
 ```sh
 cargo build --release --locked
@@ -37,6 +38,7 @@ shows the main keys and `?` lists all of them.
 | `j` / `k`, `gg` / `G`, `Ctrl-D` / `Ctrl-U` | Move by row, to the ends, by page |
 | `/` | Search as you type. `Enter` keeps the search and `Esc` cancels it |
 | `s` / `S` | Sort by the next column / reverse the order |
+| `c` / `n` | Browse collections / edit Markdown notes |
 | `a` / `e` | Add manually / edit a reference |
 | `i` | Paste identifiers or bibliography entries for review |
 | `R` / `r` | Fetch new metadata / reload the local library and key formula |
@@ -71,7 +73,7 @@ that changed on both sides are marked with `!`.
 
 ### Import and review
 
-Press `i` or enter `:import`. Paste a DOI, an arXiv ID, a list of identifiers (one per line),
+Press `i` or enter `:import`. Paste a DOI, arXiv ID, ISBN, PMID, a list of identifiers (one per line),
 or a block of BibTeX or BibLaTeX. Press `Enter` to preview. Pasting a bibliography or identifiers
 into the empty title of a new reference also opens this screen.
 
@@ -81,7 +83,7 @@ into the empty title of a new reference also opens this screen.
 - Exact matches keep their existing record. Possible matches by title, first author and year
   start unchecked. Select them explicitly to keep a separate reference.
 - Press `Ctrl-S` in the review screen to save the checked entries or `Esc` to cancel.
-  New identifier imports start PDF downloads in the background. Use `:downloads` to check
+  New imports with a DOI or arXiv ID start PDF downloads in the background. Use `:downloads` to check
   progress or `f` to attach a local file.
 
 Press `R` on a reference to compare its metadata with the provider. Foli protects fields that
@@ -129,12 +131,19 @@ with `--dry-run`, which uses an in-memory copy of the library.
 ### Import and refresh from a script
 
 ```sh
+foli add "ISBN 0-201-03801-3" --json
+foli add PMID:26017442 --no-download --json
 foli add 10.1038/nature14539 --json
 foli add https://arxiv.org/abs/1706.03762 --json
 printf '%s\n' '1706.03762' '10.1038/nature14539' | foli import --format identifiers --stdin --json
 foli import --format biblatex --stdin --dry-run --json < papers.bib
 foli import --format biblatex --stdin --json < papers.bib
 ```
+
+ISBN lookup uses Open Library. Both ISBN-10 and ISBN-13 work, including hyphens.
+PubMed accepts URLs, `PMID:` prefixes and bare seven- or eight-digit numbers. Use a prefix
+for shorter IDs. An ISBN can identify both a book and its chapters. An ISBN lookup matches
+the book. A PubMed article may supply a DOI for PDF retrieval.
 
 `import` accepts `auto` (default), `identifiers`, `bibtex` and `biblatex`. Both bibliography
 options use the same offline parser. Identifier previews contact providers for new IDs.
@@ -162,6 +171,103 @@ Use the revision from the last `show` as `$revision`. A refresh reports `changes
 `protected` fields. Each comparison has the field name, the saved value in `target` and
 the proposed value in `source`. `history --json` includes original entries and provider responses.
 These can contain private data, including file paths in imported bibliographies.
+
+## Organizing and finding references
+
+A tag is a label that you can apply to many references. A collection groups references for
+browsing or export. A reference can belong to several collections. Use a slash for nesting.
+For example, `Thesis/Methods` appears under `Thesis`. The parent includes each reference once,
+even when several children contain it. Empty collections disappear automatically.
+
+In the TUI, choose a reference or select several with `v` or `Space`. Preview the change with
+one of these commands, then press `y` to confirm. Press `u` to review an undo.
+
+| Task | TUI commands |
+| --- | --- |
+| Apply or remove a tag | `:tag analysis`, `:untag analysis` |
+| Add or remove a membership | `:collect Thesis/Methods`, `:uncollect Thesis/Methods` |
+| Change reading status | `:status unread`, `:status reading`, `:status read` |
+| Apply a metadata patch | `:bulk {"year":2024,"publisher":"Example Press"}` |
+| Browse and filter | `c` or `:collections`, `:tags`, `:saved` |
+
+In a browser, press `j` or `k` to move, `Enter` to filter and `Esc` to close. On narrow terminals
+the list takes the full screen. All references start as unread. Tags and collection paths
+match without regard to case. Merging combines memberships and notes and keeps the furthest
+reading status.
+
+In the CLI, `tags` and `collections` in a JSON patch replace the entire list. Use `add_tags`,
+`remove_tags`, `add_collections` or `remove_collections` to preserve unrelated memberships.
+
+```sh
+foli tags --json
+foli collections --json
+printf '%s\n' '{"add_tags":["analysis"],"add_collections":["Thesis/Methods"],"reading_status":"reading"}' |
+  foli update key1 key2 --stdin --dry-run
+```
+
+### Queries and saved searches
+
+Use `/` in the TUI or `foli search` in a shell. Plain words also search tags, collection names
+and Markdown notes. Try `tag:analysis is:unread`, `collection:"My Thesis"`, `note:"proof idea"`
+or `year:2015..2025 has:pdf`. Use `:then title` after `:sort year desc` to break ties by
+title, or `:then off` to clear the second sort. Citation keys break any remaining ties.
+
+Toggle `:fuzzy` or pass `--fuzzy` to allow one insertion, deletion, substitution or adjacent
+transposition in unquoted metadata words of 4–48 letters. Phrases, identifier and membership
+filters, and PDF text retain their usual matching rules.
+
+```sh
+foli search 'tag:analysis is:reading' --sort year --desc --secondary title --save 'Reading list'
+foli saved --json
+foli search --saved 'Reading list' --limit 20
+foli search --saved 'Reading list' 'author:smith'
+foli saved --remove 'Reading list'
+```
+
+Use `:save-search Reading list`, `:load-search Reading list` and `:delete-search Reading list`
+in the TUI. Saving under an existing name replaces that search. Foli saves the query, search
+modes, trash view and sort order. It recomputes matches each time and ignores pagination
+when saving.
+
+### Notes and editors
+
+Press `n` or use `:note` to edit the current reference’s Markdown. Press `Ctrl-S` to save or
+`Esc` to discard edits. Notes are stored in the library and its backups. The `notes` field
+is private to Foli. The separate bibliographic field `extra.note` goes into TeX exports.
+
+```sh
+foli note key1
+foli note key1 --stdin < reading.md
+foli note key1 --edit
+foli cite key1 key2 --format pandoc
+```
+
+`--edit` runs `VISUAL` or `EDITOR` on a temporary Markdown file. Use a command that waits for
+editing to finish. If another process updates the record, Foli refuses to overwrite the change
+and reports where it kept your draft. To copy a Pandoc citation for a selection, use `:copy pandoc`.
+
+### PDF text and DOI discovery
+
+Indexing is optional. Both extraction features require Poppler’s `pdftotext`. Scans without
+a text layer need OCR elsewhere.
+
+```sh
+foli index-pdf key1 key2
+foli index-pdf                         # all active references
+foli search 'pdf:"fixed point"'
+foli search 'convergence' --full-text
+foli extract-doi ./paper.pdf --json
+```
+
+In the TUI, `:index-pdf` indexes the current reference or selection. `pdf:` searches just the
+PDF index. Toggle `:full-text` to include it in plain word searches. Extracted text lives in
+a separate search index in SQLite and is included in backups. Detaching or relinking a file
+invalidates its index entry. Run indexing again after changing files externally. Foli allows
+45 seconds and 16 MiB of extracted text per file.
+
+Use `:doi /path/to/paper.pdf` or drop an absolute PDF path into the terminal and press
+`Enter`. Foli looks for DOI candidates on the first two pages locally. Remove unrelated IDs
+before pressing `Enter` to look them up. The PDF stays in place. Attach it with `f` if needed.
 
 ## PDF downloads
 
@@ -204,6 +310,34 @@ identifiers, so check the document if the source is uncertain. Sites that requir
 sign-in or JavaScript may fail.
 
 ## Bibliography support
+
+Manual exports support `biblatex`, `bibtex`, `csl-json`, `ris` and `text`. In the TUI, press
+`x` and cycle formats with `b`, or use `:export ris` or `:copy text`. CSL-JSON uses the citation
+key as each record’s ID. Plain text uses one built-in author–date style. Non-TeX formats
+use the Unicode fields and omit LaTeX overrides.
+
+```sh
+foli export --collection Thesis --format csl-json --output thesis.json
+foli export --id key1 --id key2 --format ris --output references.ris
+foli cite key1 --format text
+```
+
+For an automatic project bibliography, include **both** profiles below in `config.toml` to
+keep the global file as well. Defining an export list replaces the default list. Automatic
+profiles support BibTeX and BibLaTeX. Use a unique path per profile and choose either
+`scope = "all"` or `collection`. Run `foli export --auto` to generate the files immediately.
+
+```toml
+[[exports]]
+scope = "all"
+format = "biblatex"
+path = "~/Library.bib"
+
+[[exports]]
+collection = "Thesis"
+format = "bibtex"
+path = "~/Thesis.bib"
+```
 
 Foli preserves supplied keys, converts names and accents to Unicode, and retains math and protected
 capitalization as LaTeX overrides. It supports `@string` definitions and one level of `crossref`.
@@ -344,7 +478,7 @@ command = ["xclip", "-selection", "clipboard"]
 
 Change keys in `~/.config/foli/keybindings.toml`. A listed action gets exactly the given keys, and an
 empty list disables it. Press `?` to see every action. The names are `down`, `up`, `page_down`,
-`page_up`, `first`, `last`, `search`, `sort`, `reverse`, `details`, `add`, `import`, `fetch`, `edit`, `attach`, `files`,
+`page_up`, `first`, `last`, `search`, `sort`, `reverse`, `details`, `add`, `import`, `collections`, `note`, `fetch`, `edit`, `attach`, `files`,
 `open`, `copy_key`, `copy_menu`, `export`, `visual`, `toggle`, `trash`, `toggle_trash`, `undo`,
 `clear`, `refresh`, `command`, `help`
 and `quit`. Keys inside the editor and dialogs are fixed.

@@ -12,10 +12,11 @@ use crate::error::{Error, Result};
 
 /// An enum stored and serialized as fixed text.
 macro_rules! text_enum {
-    ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
+    ($(#[$attr:meta])* $name:ident { $($(#[$vattr:meta])* $variant:ident => $text:literal),+ $(,)? }) => {
+        $(#[$attr])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
         pub enum $name {
-            $(#[serde(rename = $text)] $variant),+
+            $(#[serde(rename = $text)] $(#[$vattr])* $variant),+
         }
 
         impl $name {
@@ -229,8 +230,98 @@ pub struct Override {
     pub stale: bool,
 }
 
+text_enum!(
+    #[derive(Default)]
+    Reading {
+        #[default]
+        Unread => "unread",
+        InProgress => "reading",
+        Read => "read",
+    }
+);
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Organization {
+    pub tags: Vec<String>,
+    pub collections: Vec<String>,
+    pub reading_status: Reading,
+    pub notes: String,
+}
+
+/// Preserve spelling but compare names without case. A slash separates collection levels.
+pub fn label(text: &str, collection: bool) -> Result<String> {
+    let text: String = text.trim().nfc().collect();
+    if text.is_empty() || text.contains('"') || text.chars().any(char::is_control) {
+        return Err(Error::invalid(
+            "Use a nonempty name without double quotes or control characters",
+        ));
+    }
+    if collection
+        && text
+            .split('/')
+            .any(|s| s.trim() != s || matches!(s, "" | "." | ".."))
+    {
+        return Err(Error::invalid(
+            "Use a collection path such as Research/Methods",
+        ));
+    }
+    Ok(text)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Labels {
+    pub replace: Option<Vec<String>>,
+    pub add: Vec<String>,
+    pub remove: Vec<String>,
+}
+impl Labels {
+    fn apply(&self, values: &mut Vec<String>, collection: bool) -> Result<()> {
+        let mut names = BTreeMap::new();
+        for name in self
+            .replace
+            .as_ref()
+            .unwrap_or(values)
+            .iter()
+            .chain(&self.add)
+        {
+            let name = label(name, collection)?;
+            names.insert(name.to_lowercase(), name);
+        }
+        for name in &self.remove {
+            names.remove(&label(name, collection)?.to_lowercase());
+        }
+        *values = names.into_values().collect();
+        Ok(())
+    }
+}
+
+impl Organization {
+    pub(crate) fn merge(&mut self, other: &Self) -> Result<()> {
+        Labels {
+            add: other.tags.clone(),
+            ..Labels::default()
+        }
+        .apply(&mut self.tags, false)?;
+        Labels {
+            add: other.collections.clone(),
+            ..Labels::default()
+        }
+        .apply(&mut self.collections, true)?;
+        self.reading_status = self.reading_status.max(other.reading_status);
+        if !other.notes.is_empty() && self.notes != other.notes {
+            if !self.notes.is_empty() {
+                self.notes.push_str("\n\n");
+            }
+            self.notes.push_str(&other.notes);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Item {
+    #[serde(flatten)]
+    pub organization: Organization,
     pub id: String,
     pub revision: i64,
     #[serde(rename = "type")]
@@ -258,6 +349,7 @@ impl Item {
         Self {
             id,
             revision: 1,
+            organization: Organization::default(),
             item_type,
             key: String::new(),
             aliases: Vec::new(),
@@ -303,6 +395,19 @@ impl Item {
             return Err(Error::invalid("'title' is required"));
         }
         self.apply_date(patch)?;
+        patch.tags.apply(&mut self.organization.tags, false)?;
+        patch
+            .collections
+            .apply(&mut self.organization.collections, true)?;
+        if let Some(status) = patch.reading_status {
+            self.organization.reading_status = status;
+        }
+        if let Some(notes) = &patch.notes {
+            if notes.contains('\0') {
+                return Err(Error::invalid("Notes cannot contain NUL"));
+            }
+            self.organization.notes = notes.clone();
+        }
 
         if let Some(contributors) = &patch.contributors {
             self.contributors = contributors
@@ -391,6 +496,10 @@ impl Item {
 /// `extra` are merged per entry; lists are replaced as a whole.
 #[derive(Debug, Clone, Default)]
 pub struct Patch {
+    pub tags: Labels,
+    pub collections: Labels,
+    pub reading_status: Option<Reading>,
+    pub notes: Option<String>,
     pub item_type: Option<ItemType>,
     pub text: BTreeMap<TextField, Option<String>>,
     pub issued: Option<Option<String>>,
@@ -410,6 +519,19 @@ impl Patch {
         let mut patch = Self::default();
         for (name, value) in fields {
             match name.as_str() {
+                "tags" => patch.tags.replace = Some(decode_list(&name, value)?),
+                "add_tags" => patch.tags.add = decode_list(&name, value)?,
+                "remove_tags" => patch.tags.remove = decode_list(&name, value)?,
+                "collections" => patch.collections.replace = Some(decode_list(&name, value)?),
+                "add_collections" => patch.collections.add = decode_list(&name, value)?,
+                "remove_collections" => patch.collections.remove = decode_list(&name, value)?,
+                "reading_status" => {
+                    patch.reading_status =
+                        Some(decode::<Option<Reading>>(&name, value)?.unwrap_or_default())
+                }
+                "notes" => {
+                    patch.notes = Some(decode::<Option<String>>(&name, value)?.unwrap_or_default())
+                }
                 "type" => patch.item_type = Some(decode(&name, value)?),
                 "issued" => patch.issued = Some(decode(&name, value)?),
                 "year" => patch.year = Some(decode(&name, value)?),

@@ -4,6 +4,7 @@ pub mod attachments;
 pub mod backup;
 pub mod bib;
 pub mod bib_import;
+pub mod citations;
 pub mod citekey;
 pub mod cli;
 pub mod config;

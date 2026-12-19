@@ -4,11 +4,11 @@ Foli is a personal, Linux-first reference manager with an interactive terminal i
 
 Foli starts with an empty SQLite database. It can link individual files already in `~/Library`. It does not scan that directory on startup or depend on a Zotero installation, database, export or migration. Better BibTeX provides the inspiration for configurable citation keys. Exact compatibility with another application's output is outside the project scope.
 
-Milestones 1 through 5 are implemented. See the [user guide](README.md) for terminal controls, CLI commands, import and refresh workflows, PDF downloads, backup, recovery and configuration.
+All six milestones are implemented. See the [user guide](README.md) for terminal controls, CLI commands, import and refresh workflows, PDF downloads, backup, recovery and configuration.
 
 ## First usable release
 
-Run `foli` to browse the library interactively, or use a subcommand such as `foli search "category theory" --json` from a script. Either interface can add a reference, attach a file and retrieve the citation key. Foli updates `~/Library.bib` after changes from either interface. Accepted identifier imports also queue PDF retrieval by default.
+Run `foli` to browse the library interactively, or use a subcommand such as `foli search "category theory" --json` from a script. Either interface can add a reference, attach a file and retrieve the citation key. Foli updates `~/Library.bib` after changes from either interface. Accepted identifier imports with a DOI or arXiv ID also queue PDF retrieval by default.
 
 | User goal | Acceptance test |
 | --- | --- |
@@ -83,9 +83,9 @@ Respect the XDG environment variables. Use the following defaults when they are 
 | Location | Contents |
 | --- | --- |
 | `~/.config/foli/` | `config.toml`, `keybindings.toml` and optional `theme.toml` |
-| `~/.local/share/foli/` | `library.sqlite3` and a separate `backups/` directory |
+| `~/.local/share/foli/` | `library.sqlite3` including the optional PDF text index and a separate `backups/` directory |
 | `~/.local/state/foli/` | Logs and saved TUI preferences |
-| `~/.cache/foli/` | Rebuildable provider responses and extracted text |
+| `~/.cache/foli/` | Reserved for rebuildable caches |
 | `~/Library/` | Regular attachment files |
 | `~/Library.bib` | Automatically generated global bibliography |
 
@@ -114,7 +114,7 @@ Store each attachment path relative to the configured directory. Moving the dire
 | Attachments | Attachment ID, item ID, original filename, relative path, origin (copied, linked in place or downloaded), media type, version or label, last observed size, modification time and checksum. Allow at most one primary file per item. Record provider and retrieval time for downloads. |
 | Pending work | Job type, target item or export profile, state, attempt count, next attempt and last error. Combine redundant export requests for the same profile. |
 | Import history | Item ID, provider, retrieval time and original response. Record which fields the user has edited. |
-| Organization | Tags and collections with many-to-many membership, optional parent collection, reading status, Markdown notes and saved queries. Add these as their milestones arrive. |
+| Organization | Tags and collections with many-to-many membership, optional parent collection, reading status, Markdown notes and saved queries. Parent collections are inferred from slash-separated paths. |
 
 Start with journal articles, conference papers, preprints, books, chapters and theses. Allow missing dates and year-only dates. Keep authors local to a record. Enable SQLite foreign keys on every connection. Use numbered schema migrations and take a verified snapshot before upgrading an existing database.
 
@@ -124,7 +124,7 @@ Start with journal articles, conference papers, preprints, books, chapters and t
 
 1. Press `a` in the TUI or use `foli add` and `foli import` in the CLI. Accept raw identifiers, common identifier URLs or one or more BibTeX/BibLaTeX entries. Accept one identifier per line. Parse bibliography records locally, preserving supplied keys and original field text. Show errors per entry. Start with DOI and arXiv, then add ISBN and PMID. Add ADS Bibcodes if needed.
 2. Normalize according to the scheme, preserving the original text. Check the current batch and the library for existing identifiers before fetching.
-3. For identifier lookups, request CSL-JSON from DOI.org or use the arXiv API. Apply timeouts, bounded retries and provider rate limits. Report each lookup independently.
+3. For identifier lookups, use DOI.org CSL-JSON, the arXiv API, Open Library or PubMed EFetch. Apply timeouts, bounded retries and provider rate limits. Report each lookup independently.
 4. Preview editable results in the TUI or request a CLI preview with `--dry-run`. For exact duplicates, return the existing record. Suggest likely matches by title, author and year. Merge only after reviewing field conflicts, keys and attachments.
 5. Save each accepted item and its related rows in one transaction. Offer manual entry when metadata is unavailable. On refresh, show changed fields and protect local corrections.
 
@@ -191,7 +191,7 @@ path = "~/Library.bib"
 automatic = true
 ```
 
-Once collections are available, users can add profiles with `collection = "Thesis"` in place of `scope = "all"` and choose a project-specific path. Each profile has its own destination.
+Users can add profiles with `collection = "Thesis"` in place of `scope = "all"` and choose a project-specific path. Each profile has its own destination.
 
 ### 3. Attachments and recovery
 
@@ -211,11 +211,11 @@ For a versioned backup, pause changes, take a SQLite snapshot and include config
 
 ### 4. Search and navigation
 
-Use FTS5 for titles, contributors, abstracts and publication names. Use indexed SQL predicates for years, keys, identifiers and attachment presence. Keep the text index updated in the same transaction as metadata edits and provide a rebuild operation. Add tags and notes to search as they become available.
+Use FTS5 for titles, contributors, abstracts and publication names. Use indexed SQL predicates for years, keys, identifiers and attachment presence. Keep the text index updated in the same transaction as metadata edits and provide a rebuild operation. Include tags, collections and notes in metadata searches.
 
-- Match plain text across fields with accent-insensitive search. Support quoted phrases and field filters such as `author:knuth year:1980..1990`, `title:"neural networks"` and `has:pdf`. Add `tag:thesis is:unread` when organization features ship.
+- Match plain text across fields with accent-insensitive search. Support quoted phrases and field filters such as `author:knuth year:1980..1990`, `title:"neural networks"` and `has:pdf`. Combine organization filters such as `tag:thesis is:unread`.
 - Search all contributors and citation key aliases. Sort by title, first author's surname, publication year, primary citation key or date added. Use Unicode-aware natural sorting, a stable tie-breaker and unknown years last.
-- Give the results table most of the screen. Show active sort, selection count, citation key and attachment availability. Remember columns, widths, sort and panel visibility. Allow toggling details and, later, the collection sidebar. Switch to full-width views on narrow terminals.
+- Give the results table most of the screen. Show active sort, selection count, citation key and attachment availability. Remember columns, widths, sort and panel visibility. Allow toggling details and the collection sidebar. Switch to full-width views on narrow terminals.
 
 #### Keyboard controls
 
@@ -268,10 +268,10 @@ Use `Esc` to return to the previous view. Bind `y` to copy the primary key immed
 
 ### Milestone 6 — Refinements
 
-- [ ] Add ISBN and PMID lookup, tags, collections, saved searches, bulk editing and optional per-collection export profiles.
-- [ ] Add reading status, Markdown notes, optional fuzzy search, secondary sorting and editor integration.
-- [ ] Index extracted PDF text separately and make searching it opt-in. Explore DOI extraction from dropped PDFs.
-- [ ] Add CSL-JSON, RIS and formatted citations as needed.
+- [x] Add ISBN and PMID lookup, tags, collections, saved searches, bulk editing and optional per-collection export profiles.
+- [x] Add reading status, Markdown notes, optional fuzzy search, secondary sorting and editor integration.
+- [x] Index extracted PDF text separately and make searching it opt-in. Explore DOI extraction from dropped PDFs.
+- [x] Add CSL-JSON, RIS and formatted citations as needed.
 
 Defer a browser extension, built-in PDF reader, annotation editor, plugins, multi-device editing and word processor integration until a concrete workflow warrants them.
 

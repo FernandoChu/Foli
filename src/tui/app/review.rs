@@ -17,6 +17,11 @@ pub enum Review {
         confirm: Option<Box<Task>>,
     },
     Input(Input),
+    Note {
+        target: Target,
+        key: String,
+        input: Input,
+    },
     Batch(List),
     Metadata {
         preview: Box<Refresh>,
@@ -85,6 +90,12 @@ impl List {
 
 #[derive(Debug)]
 pub enum Task {
+    Bulk(Vec<Target>, Box<crate::model::Patch>),
+    Note(Target, String),
+    SaveSearch(crate::library::organize::SavedSearch),
+    RemoveSearch(String),
+    Index(Vec<String>),
+    Doi(PathBuf),
     Check,
     Diagnostics,
     Backup,
@@ -114,6 +125,11 @@ impl Task {
         matches!(
             self,
             Self::Backup
+                | Self::Bulk(..)
+                | Self::Note(..)
+                | Self::Index(_)
+                | Self::SaveSearch(_)
+                | Self::RemoveSearch(_)
                 | Self::Trash(..)
                 | Self::Undo(_)
                 | Self::Save(_)
@@ -135,6 +151,47 @@ impl Task {
             }))
         };
         match self {
+            Self::Bulk(targets, patch) => {
+                let outcome = library.update_many(&targets, &patch, false)?;
+                let count = outcome.value.iter().filter(|c| c.changed).count();
+                done(
+                    format!("Updated {count} reference(s)"),
+                    outcome.export_error,
+                )
+            }
+            Self::Note(target, text) => {
+                let patch = crate::model::Patch {
+                    notes: Some(text),
+                    ..Default::default()
+                };
+                let outcome = library.update(&target.selector, &patch, target.revision, false)?;
+                done("Notes saved".into(), outcome.export_error)
+            }
+            Self::SaveSearch(saved) => {
+                let search = library.save_search(saved, false)?;
+                done(format!("Saved search {}", search.name), None)
+            }
+            Self::RemoveSearch(name) => {
+                library.remove_search(&name, false)?;
+                done(format!("Removed search {name}"), None)
+            }
+            Self::Index(ids) => {
+                let result = library.index_pdfs(&ids, false)?;
+                let mut lines = vec![format!("Indexed {} PDF(s)", result.indexed)];
+                for f in &result.failures {
+                    lines.push(format!("{}  {}", f["path"], f["error"]["message"]));
+                }
+                report("PDF text index", lines)
+            }
+            Self::Doi(path) => {
+                let candidates = crate::library::fulltext::doi_candidates(&path)?;
+                if candidates.is_empty() {
+                    return Err(Error::invalid("No DOI found on the first two pages"));
+                }
+                Ok(Update::Screen(Review::Input(Input::multiline(
+                    &candidates.join("\n"),
+                ))))
+            }
             Self::Check => {
                 let result = library.check()?;
                 report(
@@ -401,7 +458,7 @@ impl App {
 
     pub(super) fn paste_review(&mut self, mut screen: Box<Review>, text: &str) {
         match screen.as_mut() {
-            Review::Input(input) => input.insert(text),
+            Review::Input(input) | Review::Note { input, .. } => input.insert(text),
             Review::Formula {
                 input,
                 proposals,
@@ -453,11 +510,23 @@ impl App {
                 scroll_by(scroll, lines.len());
             }
             Review::Waiting { .. } => {}
+            Review::Note { target, input, .. } => {
+                if save {
+                    let task = Task::Note(target.clone(), input.text().to_string());
+                    return self.start_review(task, Some(*screen));
+                }
+                input.key(key);
+            }
             Review::Input(input) => {
                 if save || key.code == KeyCode::Enter && !key.modifiers.contains(KeyModifiers::ALT)
                 {
                     let text = input.text().to_string();
-                    return self.start_review(Task::Lookup(text), Some(*screen));
+                    let task = if dropped_pdf(&text) {
+                        Task::Doi(typed_path(&self.paths.home, &text))
+                    } else {
+                        Task::Lookup(text)
+                    };
+                    return self.start_review(task, Some(*screen));
                 }
                 input.key(key);
             }

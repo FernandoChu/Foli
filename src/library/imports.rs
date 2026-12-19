@@ -133,7 +133,8 @@ impl Library {
                 .or_insert_with(|| {
                     let index = results.len();
                     let existing = self.connection.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM identifiers WHERE scheme=?1 AND normalized=?2)",
+                        "SELECT EXISTS(SELECT 1 FROM identifiers n JOIN items i ON n.item_id=i.id
+                            WHERE scheme=?1 AND normalized=?2 AND (scheme!='isbn' OR i.type='book'))",
                         params![id.scheme, id.normalized],
                         |row| row.get::<_, bool>(0),
                     );
@@ -155,7 +156,7 @@ impl Library {
         // One worker per provider keeps API requests paced and prevents a slow
         // arXiv response from blocking DOI lookups (or vice versa).
         std::thread::scope(|scope| {
-            let workers: Vec<_> = [Scheme::Doi, Scheme::Arxiv]
+            let workers: Vec<_> = [Scheme::Doi, Scheme::Arxiv, Scheme::Isbn, Scheme::Pmid]
                 .into_iter()
                 .map(|scheme| {
                     let fetch = &fetch;
@@ -193,7 +194,16 @@ impl Library {
             for draft in drafts {
                 db.execute_batch("SAVEPOINT entry")?;
                 let saved = insert(db, draft, &formula).and_then(|change| {
-                    if automatic && draft.input.is_some() && change.value.created {
+                    if automatic
+                        && draft.input.is_some()
+                        && change.value.created
+                        && change
+                            .value
+                            .item
+                            .identifiers
+                            .iter()
+                            .any(|id| matches!(id.scheme, Scheme::Doi | Scheme::Arxiv))
+                    {
                         downloads::enqueue(db, &change.value.item.id)?;
                     }
                     Ok(change)
@@ -232,7 +242,7 @@ fn insert(db: &Connection, draft: &Draft, formula: &str) -> Result<Change<Added>
     }
     // Revalidate the match under the writer lock. It may have changed during review.
     let mut change = if patch.item_type.is_none() && draft.input.is_some() {
-        let mut probe = Item::new(String::new(), ItemType::JournalArticle, String::new());
+        let mut probe = Item::new(String::new(), ItemType::Book, String::new());
         probe.identifiers = patch.identifiers.clone().unwrap_or_default();
         let ids = duplicates(db, &probe)?;
         let id = match ids.len() {
@@ -333,17 +343,18 @@ impl Library {
     pub fn preview_refresh(&self, selector: &str) -> Result<Refresh> {
         let item = self.show(selector)?;
         require_active(&item)?;
-        let preferred = if item.item_type == ItemType::Preprint {
-            Scheme::Arxiv
-        } else {
-            Scheme::Doi
+        let preferred = match item.item_type {
+            ItemType::Preprint => Scheme::Arxiv,
+            ItemType::Book => Scheme::Isbn,
+            _ if item.identifiers.iter().any(|id| id.scheme == Scheme::Pmid) => Scheme::Pmid,
+            _ => Scheme::Doi,
         };
         let id = item
             .identifiers
             .iter()
-            .filter(|id| matches!(id.scheme, Scheme::Doi | Scheme::Arxiv))
+            .filter(|id| id.scheme != Scheme::Isbn || item.item_type == ItemType::Book)
             .min_by_key(|id| id.scheme != preferred)
-            .ok_or_else(|| Error::invalid("refresh requires a DOI or arXiv ID"))?;
+            .ok_or_else(|| Error::invalid("refresh requires a DOI, arXiv ID, PMID or book ISBN"))?;
         let patch = providers::lookup(id)?;
         self.compare_refresh(item, patch)
     }

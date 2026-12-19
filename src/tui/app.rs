@@ -21,11 +21,30 @@ use crate::library::Library;
 use crate::model::{Item, Scheme, TextField, bare_doi};
 use crate::search::{Options, Sort};
 
+pub(super) mod organize;
 pub(super) mod review;
 use review::Review;
 
 /// Commands for `:`, with their arguments and a description.
 pub const COMMANDS: &[(&str, &str, &str)] = &[
+    ("tag", "NAME", "Add a tag to the selection"),
+    ("untag", "NAME", "Remove a tag from the selection"),
+    ("collect", "PATH", "Add to a collection"),
+    ("uncollect", "PATH", "Remove from a collection"),
+    ("tags", "", "Browse tags"),
+    ("collections", "", "Browse collections"),
+    ("status", "unread|reading|read", "Set reading status"),
+    ("note", "", "Edit Markdown notes"),
+    ("bulk", "JSON", "Apply a metadata patch to the selection"),
+    ("save-search", "NAME", "Save the current search and sort"),
+    ("load-search", "NAME", "Open a saved search"),
+    ("delete-search", "NAME", "Remove a saved search"),
+    ("saved", "", "Browse saved searches"),
+    ("fuzzy", "[on|off]", "Allow one typo in metadata words"),
+    ("full-text", "[on|off]", "Include indexed PDFs"),
+    ("index-pdf", "", "Index selected PDFs"),
+    ("doi", "PATH", "Find DOI candidates in a PDF"),
+    ("then", "FIELD [desc]", "Set second sort field or off"),
     ("trash", "", "Move the selection to trash"),
     ("restore", "", "Restore the selection from trash"),
     ("toggle_trash", "", "Switch between library and trash"),
@@ -43,10 +62,18 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("formula", "", "Edit the citation key formula"),
     ("regenerate", "", "Preview key changes"),
     ("attach", "[FILE]", "Attach a file"),
-    ("copy", "[key|cite|biblatex|bibtex|doi|url|path]", "Copy"),
+    (
+        "copy",
+        "[key|cite|pandoc|text|biblatex|bibtex|csl-json|ris|doi|url|path]",
+        "Copy",
+    ),
     ("details", "", "Show or hide details"),
     ("edit", "", "Edit the reference"),
-    ("export", "[biblatex|bibtex]", "Preview and export"),
+    (
+        "export",
+        "[biblatex|bibtex|csl-json|ris|text]",
+        "Preview and export",
+    ),
     ("files", "", "List and manage files"),
     ("help", "", "Show help"),
     ("open", "[NUMBER]", "Open a file"),
@@ -66,10 +93,15 @@ pub const COPY_CHOICES: &[(char, &str, &str)] = &[
     ('d', "doi", "DOI"),
     ('u', "url", "URL"),
     ('p', "path", "Path of the primary file"),
+    ('m', "pandoc", "Pandoc citation"),
+    ('r', "text", "Formatted reference"),
+    ('j', "csl-json", "CSL-JSON"),
+    ('i', "ris", "RIS"),
 ];
 
 #[derive(Debug)]
 pub enum Mode {
+    Browse(organize::Browse),
     Normal,
     Search { input: Input, previous: String },
     Command { input: Input },
@@ -149,6 +181,8 @@ pub struct Columns {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 struct Preferences {
+    secondary: Option<Sort>,
+    secondary_descending: bool,
     sort: Sort,
     descending: bool,
     details: bool,
@@ -158,6 +192,8 @@ struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            secondary: None,
+            secondary_descending: false,
             sort: Sort::Title,
             descending: false,
             details: true,
@@ -177,6 +213,10 @@ pub struct App {
     pub trash: bool,
     pub query: String,
     pub query_error: Option<String>,
+    pub secondary: Option<Sort>,
+    pub secondary_descending: bool,
+    pub fuzzy: bool,
+    pub full_text: bool,
     pub sort: Sort,
     pub descending: bool,
     pub details: bool,
@@ -219,6 +259,10 @@ impl App {
             trash: false,
             query: String::new(),
             query_error: None,
+            secondary: preferences.secondary,
+            secondary_descending: preferences.secondary_descending,
+            fuzzy: false,
+            full_text: false,
             sort: preferences.sort,
             descending: preferences.descending,
             details: preferences.details,
@@ -326,12 +370,7 @@ impl App {
     pub fn refresh(&mut self) {
         let current = self.ids.get(self.cursor).cloned();
         self.cache.clear();
-        let options = Options {
-            sort: self.sort,
-            descending: self.descending,
-            trash: self.trash,
-            ..Options::default()
-        };
+        let options = self.view_options();
         match self.library.search_ids(&self.query, &options) {
             Ok(ids) => {
                 self.ids = ids;
@@ -447,6 +486,8 @@ impl App {
 
     pub fn save_preferences(&mut self) {
         let current = Preferences {
+            secondary: self.secondary,
+            secondary_descending: self.secondary_descending,
             sort: self.sort,
             descending: self.descending,
             details: self.details,
@@ -644,6 +685,7 @@ impl App {
                 input.insert(text.trim_end_matches(['\r', '\n']));
                 self.mode = Mode::Command { input };
             }
+            Mode::Normal if dropped_pdf(text) => self.import_input(text),
             Mode::Review(screen) => self.paste_review(screen, text),
             Mode::Editor(editor)
                 if editor.base.is_none()
@@ -706,6 +748,7 @@ impl App {
         }
         self.status = None;
         match std::mem::replace(&mut self.mode, Mode::Normal) {
+            Mode::Browse(list) => self.browse_key(list, key),
             Mode::Normal => self.normal_key(key),
             Mode::Search { input, previous } => self.search_key(input, previous, key),
             Mode::Command { input } => self.command_key(input, key),
@@ -790,6 +833,8 @@ impl App {
                 self.refresh();
             }
             Action::Details => self.details = !self.details,
+            Action::Note => self.command("note"),
+            Action::Collections => self.command("collections"),
             Action::Import => self.import_input(""),
             Action::Fetch => self.fetch(),
             Action::Add => self.open_editor(Editor::new()),
@@ -941,6 +986,19 @@ impl App {
                 | "search"
                 | "select"
                 | "sort"
+                | "tag"
+                | "untag"
+                | "collect"
+                | "uncollect"
+                | "status"
+                | "bulk"
+                | "save-search"
+                | "load-search"
+                | "delete-search"
+                | "fuzzy"
+                | "full-text"
+                | "then"
+                | "doi"
                 | "width"
         );
         if !rest.is_empty() && !takes_argument {
@@ -948,6 +1006,13 @@ impl App {
         }
         match name {
             "" => {}
+            "collections" | "tags" | "saved" | "note" | "tag" | "untag" | "collect"
+            | "uncollect" | "status" | "bulk" | "save-search" | "load-search" | "delete-search"
+            | "fuzzy" | "full-text" | "then" | "index-pdf" | "doi" => {
+                if let Err(e) = self.organize(name, rest) {
+                    self.error(e.message)
+                }
+            }
             "toggle_trash" => self.run(Action::ToggleTrash),
             "trash" if !self.trash => self.run(Action::Trash),
             "restore" if self.trash => self.run(Action::Trash),
@@ -996,8 +1061,10 @@ impl App {
             "copy" => self.copy(rest),
             "export" => match rest {
                 "" | "biblatex" => self.open_export(Format::Biblatex),
-                "bibtex" => self.open_export(Format::Bibtex),
-                _ => self.error("Use :export biblatex or :export bibtex"),
+                name => match Format::ALL.into_iter().find(|f| f.name() == name) {
+                    Some(f) => self.open_export(f),
+                    None => self.error("Use :export biblatex, bibtex, csl-json, ris or text"),
+                },
             },
             "select" => match rest {
                 "all" => self.selected.extend(self.ids.iter().cloned()),
@@ -1075,11 +1142,7 @@ impl App {
         if ids.is_empty() {
             return self.info("Nothing to copy");
         }
-        let format = match what {
-            "biblatex" => Some(Format::Biblatex),
-            "bibtex" => Some(Format::Bibtex),
-            _ => None,
-        };
+        let format = Format::ALL.into_iter().find(|f| f.name() == what);
         if let Some(format) = format {
             return self.jobs.start(Job::CopyEntries { ids, format });
         }
@@ -1091,6 +1154,7 @@ impl App {
         let keys: Vec<&str> = items.iter().map(|item| item.key.as_str()).collect();
         let keys = keys.join(",");
         let values: Vec<String> = match what {
+            "pandoc" => vec![format!("[@{}]", keys.replace(',', "; @"))],
             "key" => vec![keys],
             "cite" => vec![self.citation.replace("{keys}", &keys)],
             "doi" => items
@@ -1112,7 +1176,7 @@ impl App {
                 .map(|path| path.to_string_lossy().into_owned())
                 .collect(),
             _ => {
-                return self.error("Use :copy key, cite, biblatex, bibtex, doi, url or path");
+                return self.error("Use :copy key, cite, pandoc, biblatex, bibtex, csl-json, ris, text, doi, url or path");
             }
         };
         if values.is_empty() {
@@ -1544,7 +1608,10 @@ impl App {
             KeyCode::Char('b') => {
                 export.format = match export.format {
                     Format::Biblatex => Format::Bibtex,
-                    Format::Bibtex => Format::Biblatex,
+                    Format::Bibtex => Format::CslJson,
+                    Format::CslJson => Format::Ris,
+                    Format::Ris => Format::Text,
+                    Format::Text => Format::Biblatex,
                 };
                 self.render(&mut export);
             }
@@ -1620,6 +1687,13 @@ fn expand_home(home: &Path, text: &str) -> PathBuf {
 }
 
 /// Accept paths as terminals paste them: quoted, or with escaped spaces.
+fn dropped_pdf(text: &str) -> bool {
+    let path = text.trim().trim_matches(['\'', '"']);
+    !path.contains('\n')
+        && path.to_ascii_lowercase().ends_with(".pdf")
+        && (path.starts_with('/') || path.starts_with("~/") || path.starts_with("./"))
+}
+
 fn typed_path(home: &Path, text: &str) -> PathBuf {
     let text = text.trim();
     for quote in ['\'', '"'] {

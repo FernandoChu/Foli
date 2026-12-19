@@ -224,7 +224,7 @@ fn mismatch(other: &str) -> String {
 }
 
 /// The DOIs in lowercase text, without trailing punctuation.
-fn dois(text: &str) -> Vec<&str> {
+pub(crate) fn dois(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(at) = text[from..].find("10.").map(|index| from + index) {

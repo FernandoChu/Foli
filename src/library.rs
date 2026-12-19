@@ -25,8 +25,10 @@ use crate::search;
 
 pub mod check;
 pub mod downloads;
+pub mod fulltext;
 pub mod imports;
 pub mod keys;
+pub mod organize;
 pub mod recovery;
 
 pub struct Library {
@@ -92,6 +94,7 @@ pub(crate) struct Change<T> {
 }
 
 struct Target {
+    collection: Option<String>,
     path: PathBuf,
     format: Format,
 }
@@ -267,6 +270,7 @@ impl Library {
             require_active(&item)?;
             require_active(&source)?;
 
+            item.organization.merge(&source.organization)?;
             let conflicts = combine(&mut item, &source);
             if !conflicts.is_empty() && !keep_target && !dry_run {
                 return Err(Error::conflict(
@@ -408,6 +412,7 @@ impl Library {
                 )));
             }
             targets.push(Target {
+                collection: profile.collection.clone(),
                 path,
                 format: profile.format,
             });
@@ -513,7 +518,10 @@ fn write_export(
     if !replace_unmanaged {
         fsutil::ensure_managed(&destination)?;
     }
-    let rendered = bib::render(&active_items(connection)?, target.format)?;
+    let rendered = match &target.collection {
+        Some(name) => organize::render_collection(connection, name, target.format)?,
+        None => bib::render(&active_items(connection)?, target.format)?,
+    };
     let text = format!("{MANAGED_HEADER}\n\n{}", rendered.text);
     let id = Uuid::new_v4();
     connection.execute(
@@ -875,6 +883,8 @@ fn save(connection: &Connection, item: &Item, key: &str) -> Result<()> {
         "created_at",
         "updated_at",
         "deleted_at",
+        "reading_status",
+        "notes",
     ];
     let mut values: Vec<SqlValue> = vec![
         item.id.clone().into(),
@@ -886,6 +896,8 @@ fn save(connection: &Connection, item: &Item, key: &str) -> Result<()> {
         item.created_at.clone().into(),
         item.updated_at.clone().into(),
         item.deleted_at.clone().into(),
+        item.organization.reading_status.as_str().to_owned().into(),
+        item.organization.notes.clone().into(),
     ];
     for field in TextField::ALL {
         columns.push(field.as_str());
@@ -963,6 +975,18 @@ fn save(connection: &Connection, item: &Item, key: &str) -> Result<()> {
         )?;
     }
 
+    for (table, values) in [
+        ("item_tags", &item.organization.tags),
+        ("item_collections", &item.organization.collections),
+    ] {
+        connection.execute(&format!("DELETE FROM {table} WHERE item_id=?1"), [&item.id])?;
+        let mut stmt = connection.prepare_cached(&format!(
+            "INSERT INTO {table}(item_id,name,folded) VALUES(?1,?2,?3)"
+        ))?;
+        for name in values {
+            stmt.execute(params![item.id, name, name.to_lowercase()])?;
+        }
+    }
     set_primary_key(connection, &item.id, key)?;
     index(connection, item)
 }
@@ -981,15 +1005,16 @@ fn index(connection: &Connection, item: &Item) -> Result<()> {
     let names: Vec<String> = item.contributors.iter().map(Contributor::display).collect();
     connection.execute("DELETE FROM items_fts WHERE rowid = ?1", [seq])?;
     connection.execute(
-        "INSERT INTO items_fts (rowid, title, contributors, abstract, container_title, keys)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO items_fts (rowid, title, contributors, abstract, container_title, keys,tags,collections,notes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6,?7,?8,?9)",
         params![
             seq,
             item.title(),
             names.join("\n"),
             item.text(TextField::Abstract),
             item.text(TextField::ContainerTitle),
-            keys.join("\n")
+            keys.join("\n"),
+            item.organization.tags.join("\n"),item.organization.collections.join("\n"),item.organization.notes
         ],
     )?;
     Ok(())
@@ -1011,7 +1036,7 @@ fn active_items(connection: &Connection) -> Result<Vec<Item>> {
 pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
     let fields: Vec<&str> = TextField::ALL.iter().map(|field| field.as_str()).collect();
     let sql = format!(
-        "SELECT revision, type, issued, year, extra, created_at, updated_at, deleted_at, {}
+        "SELECT revision, type, issued, year, extra, created_at, updated_at, deleted_at, reading_status, notes, {}
          FROM items WHERE id = ?1",
         fields.join(", ")
     );
@@ -1020,7 +1045,7 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
         .query_row([id], |row| {
             let mut text = BTreeMap::new();
             for (index, field) in TextField::ALL.iter().enumerate() {
-                text.insert(*field, row.get(8 + index)?);
+                text.insert(*field, row.get(10 + index)?);
             }
             let extra: String = row.get(4)?;
             let extra = serde_json::from_str(&extra).map_err(|error| {
@@ -1029,6 +1054,11 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
             Ok(Item {
                 id: id.to_string(),
                 revision: row.get(0)?,
+                organization: crate::model::Organization {
+                    reading_status: row.get(8)?,
+                    notes: row.get(9)?,
+                    ..Default::default()
+                },
                 item_type: row.get(1)?,
                 key: String::new(),
                 aliases: Vec::new(),
@@ -1049,6 +1079,18 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
         .optional()?
         .ok_or_else(|| Error::not_found(id))?;
 
+    for (table, values) in [
+        ("item_tags", &mut item.organization.tags),
+        ("item_collections", &mut item.organization.collections),
+    ] {
+        *values = db::rows(
+            connection,
+            &format!("SELECT name FROM {table} WHERE item_id=?1"),
+            [id],
+            |r| r.get(0),
+        )?;
+        values.sort_by_key(|v| v.to_lowercase());
+    }
     let keys = db::rows(
         connection,
         "SELECT key, is_primary FROM citation_keys WHERE item_id = ?1 ORDER BY created_at, key",

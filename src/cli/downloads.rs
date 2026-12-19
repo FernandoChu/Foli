@@ -11,7 +11,12 @@ pub(super) fn finish_import(
 ) {
     let mut failures = 0;
     let mut run = |data: &mut Value| {
-        if data["created"] != true {
+        if data["created"] != true
+            || !data["identifiers"].as_array().is_some_and(|ids| {
+                ids.iter()
+                    .any(|id| matches!(id["scheme"].as_str(), Some("doi" | "arxiv")))
+            })
+        {
             return;
         }
         if dry {

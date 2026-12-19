@@ -3,7 +3,7 @@
 //! Try arXiv or publisher links, then the configured DOI fallback. Each provider
 //! has its own request list. Only the DOI is sent to the fallback.
 
-mod check;
+pub(crate) mod check;
 mod html;
 mod http;
 

@@ -46,6 +46,39 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Full-screen modes replace the table. The others draw on top of it.
     let mut mode = std::mem::replace(&mut app.mode, Mode::Normal);
     match &mut mode {
+        Mode::Browse(browse) => {
+            let side = if main.width >= 78 {
+                let [side, table] =
+                    Layout::horizontal([Constraint::Length(30), Constraint::Min(40)]).areas(main);
+                library(frame, table, app);
+                side
+            } else {
+                main
+            };
+            let block = Block::bordered().title(format!(" {} ", browse.title));
+            let inner = block.inner(side);
+            frame.render_widget(block, side);
+            let offset = (browse.cursor + 1).saturating_sub(inner.height as usize);
+            for (i, (label, _)) in browse
+                .entries
+                .iter()
+                .enumerate()
+                .skip(offset)
+                .take(inner.height as usize)
+            {
+                let style = if i == browse.cursor {
+                    REVERSED
+                } else {
+                    Style::new()
+                };
+                line(
+                    frame,
+                    inner,
+                    (i - offset) as u16,
+                    styled(pad(label, inner.width.into()), style),
+                );
+            }
+        }
         Mode::Review(screen) => review(frame, main, screen),
         Mode::Help { scroll } => help(frame, main, app, scroll),
         Mode::Export(export) => preview(frame, main, export),
@@ -271,6 +304,20 @@ fn header_line(app: &App, width: usize) -> Line<'static> {
     };
     let view = if app.trash { "TRASH | " } else { "" };
     let mut text = format!("{view}{count} {noun} | sort {} {arrow}", app.sort.as_str());
+    if let Some(field) = app.secondary {
+        let direction = if app.secondary_descending {
+            "desc"
+        } else {
+            "asc"
+        };
+        text.push_str(&format!(", {} {direction}", field.as_str()));
+    }
+    if app.fuzzy {
+        text.push_str(" | fuzzy");
+    }
+    if app.full_text {
+        text.push_str(" | PDF text");
+    }
     let count = app.selection_count();
     if count > 0 {
         text.push_str(&format!(" | {count} selected"));
@@ -337,7 +384,17 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
         .iter()
         .map(|person| person.display())
         .collect();
-    let mut facts = vec![("Names", people.join("; "))];
+    let org = &item.organization;
+    let mut facts = vec![
+        ("Names", people.join("; ")),
+        ("Reading", org.reading_status.as_str().to_string()),
+        ("Tags", org.tags.join(", ")),
+        ("Collections", org.collections.join(", ")),
+        (
+            "Notes",
+            org.notes.lines().next().unwrap_or_default().to_owned(),
+        ),
+    ];
     let published: Vec<&str> = [
         item.issued.as_deref(),
         item.text(TextField::ContainerTitle),
@@ -415,7 +472,9 @@ fn message_line(frame: &mut Frame, area: Rect, app: &App) {
         let hint = match (&app.mode, &app.query_error) {
             (Mode::Command { input }, _) => command_hint(input.text(), width),
             (_, Some(error)) => error.clone(),
-            _ => "Filters: author: title: year:1980..1990 key: type: doi: has:pdf".into(),
+            _ => {
+                "Filters: author: title: year: key: tag: collection: is: note: pdf: has:pdf".into()
+            }
         };
         return line(frame, area, 0, styled(fit(&hint, width), DIM));
     }
@@ -440,6 +499,7 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
     let (name, hints): (&str, String) = match &app.mode {
         Mode::Search { input: field, .. } => return prompt(frame, area, "/", field),
         Mode::Command { input: field } => return prompt(frame, area, ":", field),
+        Mode::Browse(_) => ("BROWSE", "j/k move  Enter filter  Esc close".into()),
         Mode::Normal if app.trash => (
             "TRASH",
             format!(
@@ -494,6 +554,7 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
                 }
                 .into(),
             ),
+            Review::Note { .. } => ("NOTES", "Ctrl-S save  Esc cancel".into()),
             Review::Input(_) => (
                 "IMPORT",
                 "Enter review  Alt-Enter new line  Esc cancel".into(),
@@ -822,6 +883,9 @@ fn preview(frame: &mut Frame, area: Rect, export: &mut Export) {
     let format = match export.format {
         Format::Biblatex => "BibLaTeX",
         Format::Bibtex => "BibTeX",
+        Format::CslJson => "CSL-JSON",
+        Format::Ris => "RIS",
+        Format::Text => "Text",
     };
     let title = fit(&format!(" Export {scope} as {format}"), width);
     line(
@@ -920,8 +984,10 @@ fn help(frame: &mut Frame, area: Rect, app: &App, scroll: &mut usize) {
         ("author: title: key:", "Search one field"),
         ("year:1980..1990", "A year or a range"),
         ("type:book", "Type of reference"),
-        ("doi: arxiv: isbn:", "Exact identifier"),
+        ("doi: arxiv: isbn: pmid:", "Exact identifier"),
         ("has:pdf has:file", "References with files"),
+        ("tag: collection: is:", "Organization and reading status"),
+        ("note: pdf:", "Markdown notes or indexed PDF text"),
     ] {
         lines.push(entry(syntax, text));
     }
@@ -945,13 +1011,28 @@ fn review(frame: &mut Frame, area: Rect, screen: &Review) {
         line(frame, area, row as u16, styled(fit(text, width), style))
     };
     match screen {
-        Review::Input(field) => {
-            show(0, "Import references", ACCENT);
-            show(
-                1,
-                "Paste BibTeX or BibLaTeX, or one DOI or arXiv ID per line.",
-                DIM,
-            );
+        Review::Input(_) | Review::Note { .. } => {
+            let field = match screen {
+                Review::Note { input, key, .. } => {
+                    show(0, &format!("Markdown notes for {key}"), ACCENT);
+                    show(
+                        1,
+                        "Private to your library. Ctrl-S saves. Esc discards edits.",
+                        DIM,
+                    );
+                    input
+                }
+                Review::Input(field) => {
+                    show(0, "Import references", ACCENT);
+                    show(
+                        1,
+                        "Review DOI, arXiv, ISBN or PMID per line, a PDF path or a bibliography.",
+                        DIM,
+                    );
+                    field
+                }
+                _ => unreachable!(),
+            };
             let (lines, (row, col)) = field.wrapped(width);
             let first = (row + 1).saturating_sub(height - 3);
             for (i, text) in lines.iter().skip(first).take(height - 3).enumerate() {

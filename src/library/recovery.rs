@@ -29,6 +29,8 @@ impl Target {
 
 #[derive(Serialize, Deserialize)]
 struct Metadata {
+    #[serde(default)]
+    organization: crate::model::Organization,
     item_type: ItemType,
     issued: Option<String>,
     year: Option<i32>,
@@ -60,6 +62,7 @@ impl Undo {
     }
     pub(super) fn push(&mut self, item: &Item) {
         let metadata = (self.action == "update").then(|| Metadata {
+            organization: item.organization.clone(),
             item_type: item.item_type,
             issued: item.issued.clone(),
             year: item.year,
@@ -182,6 +185,7 @@ impl Library {
                 let mut item = current.clone();
                 item.deleted_at = old.deleted_at;
                 if let Some(metadata) = old.metadata {
+                    item.organization = metadata.organization;
                     item.item_type = metadata.item_type;
                     item.issued = metadata.issued;
                     item.year = metadata.year;

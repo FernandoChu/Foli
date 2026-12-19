@@ -86,6 +86,31 @@ impl Paths {
 pub enum Format {
     Biblatex,
     Bibtex,
+    #[serde(rename = "csl-json")]
+    #[value(name = "csl-json", alias = "csl")]
+    CslJson,
+    Ris,
+    #[value(alias = "formatted")]
+    Text,
+}
+
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Biblatex => "biblatex",
+            Self::Bibtex => "bibtex",
+            Self::CslJson => "csl-json",
+            Self::Ris => "ris",
+            Self::Text => "text",
+        }
+    }
+    pub const ALL: [Self; 5] = [
+        Self::Biblatex,
+        Self::Bibtex,
+        Self::CslJson,
+        Self::Ris,
+        Self::Text,
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -159,7 +184,8 @@ pub struct Citekeys {
 #[serde(deny_unknown_fields)]
 pub struct ExportProfile {
     #[serde(default)]
-    pub scope: Scope,
+    pub scope: Option<Scope>,
+    pub collection: Option<String>,
     pub format: Format,
     pub path: String,
     #[serde(default = "enabled")]
@@ -176,7 +202,8 @@ impl Default for Config {
             lock_timeout_ms: 5000,
             citekeys: Citekeys::default(),
             exports: vec![ExportProfile {
-                scope: Scope::All,
+                scope: Some(Scope::All),
+                collection: None,
                 format: Format::Biblatex,
                 path: "~/Library.bib".into(),
                 automatic: true,
@@ -247,6 +274,21 @@ impl Config {
         };
         let config: Self = toml::from_str(&text)
             .map_err(|error| Error::config(format!("{}: {error}", path.display())))?;
+        for profile in &config.exports {
+            if let Some(name) = &profile.collection {
+                if profile.scope.is_some() {
+                    return Err(Error::config(
+                        "Choose either scope or collection for an export profile",
+                    ));
+                }
+                crate::model::label(name, true)?;
+            }
+            if profile.automatic && !matches!(profile.format, Format::Biblatex | Format::Bibtex) {
+                return Err(Error::config(
+                    "Automatic profiles require biblatex or bibtex",
+                ));
+            }
+        }
         let providers = &config.downloads.providers;
         for (index, name) in providers.iter().enumerate() {
             if !matches!(name.as_str(), "first_party" | "scihub")

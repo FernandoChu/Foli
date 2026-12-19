@@ -663,3 +663,65 @@ fn pdf_queue_reports_progress_cancels_and_skips_on_restart() {
     s.press(KeyCode::Enter);
     s.shows("PDF already attached");
 }
+
+#[test]
+fn organize_a_selection_browse_and_undo_without_changing_hidden_items() {
+    let mut s = Session::new(&[ONE, TWO]);
+    s.keys("vj:collect Thesis/Methods");
+    s.press(KeyCode::Enter);
+    s.shows("Apply changes to 2");
+    s.keys("y");
+    s.finish_jobs();
+    for key in ["one", "two"] {
+        assert_eq!(s.item(key).organization.collections, ["Thesis/Methods"]);
+    }
+    s.keys("c");
+    s.shows("Methods");
+    s.keys("j");
+    s.press(KeyCode::Enter);
+    assert_eq!(s.app.query, "collection:\"Thesis\"");
+    s.keys("gg:status read");
+    s.press(KeyCode::Enter);
+    s.keys("y");
+    s.finish_jobs();
+    assert_eq!(s.item("one").organization.reading_status.as_str(), "read");
+    assert_eq!(s.item("two").organization.reading_status.as_str(), "unread");
+    s.keys("uy");
+    s.finish_jobs();
+    assert_eq!(s.item("one").organization.reading_status.as_str(), "unread");
+}
+
+#[test]
+fn markdown_editor_and_saved_views_keep_input_and_sort_state() {
+    let mut s = Session::new(&[ONE, TWO]);
+    s.keys("n");
+    s.app.handle(Event::Paste("# Diary\n\nKeep *this*.".into()));
+    s.control('s');
+    s.finish_jobs();
+    assert_eq!(s.item("one").organization.notes, "# Diary\n\nKeep *this*.");
+    for command in [
+        ":search note:diary",
+        ":then year desc",
+        ":fuzzy on",
+        ":save-search Reviewing",
+        ":search",
+        ":fuzzy off",
+        ":then off",
+        ":load-search Reviewing",
+    ] {
+        s.keys(command);
+        s.press(KeyCode::Enter);
+        s.finish_jobs();
+    }
+    assert_eq!(s.app.ids.len(), 1);
+    assert_eq!(s.app.query, "note:diary");
+    assert!(s.app.fuzzy && s.app.secondary_descending);
+    s.keys("n");
+    s.keys("unsaved");
+    s.press(KeyCode::Esc);
+    assert!(!s.item("one").organization.notes.contains("unsaved"));
+    s.keys(":export csl-json");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    s.shows("CSL-JSON");
+}

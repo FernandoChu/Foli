@@ -20,6 +20,7 @@ use crate::{fsutil, launch, tui};
 
 mod downloads;
 mod imports;
+mod organize;
 mod recovery;
 use imports::InputFormat;
 
@@ -60,6 +61,9 @@ Fields:
   issued           YYYY, YYYY-MM or YYYY-MM-DD; `year` is a shorthand
   contributors     [{role, given, family, particle, suffix}] or [{role, literal}]
                    role is author (default), editor or translator
+  tags, collections   lists of names. Also add_tags, remove_tags, add_collections, remove_collections
+  reading_status   unread, reading, read
+  notes            private Markdown text
   identifiers      [{scheme, value}] with scheme doi, arxiv, isbn or pmid
   relations        [{type, target}] with type is_preprint_of, is_version_of,
                    is_translation_of, is_supplement_to or is_related_to
@@ -83,7 +87,7 @@ const SEARCH_HELP: &str = r#"Words match prefixes in titles, names, abstracts, p
 Quoted phrases match whole words. All terms must match. Accents and case are ignored.
 
 Filters: title: author: year:2015 year:1980..1990 key: type: doi: arxiv: isbn: pmid:
-         has:pdf has:file
+         has:pdf has:file tag: collection: is:unread is:reading is:read note: pdf:
 
 Example:
   foli search 'author:knuth year:1980..1990 "computer programming"' --sort year --json"#;
@@ -119,7 +123,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Add a DOI, arXiv ID or URL, or read manual JSON with --stdin
+    /// Add a DOI, arXiv ID, ISBN, PMID or URL, or read manual JSON with --stdin
     #[command(after_help = ADD_HELP)]
     Add {
         #[arg(conflicts_with = "stdin")]
@@ -134,7 +138,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Import BibTeX, BibLaTeX, or one DOI or arXiv ID per line
+    /// Import BibTeX, BibLaTeX, or one identifier per line
     Import {
         /// Skip automatic PDF retrieval for identifier input
         #[arg(long)]
@@ -199,22 +203,36 @@ enum Command {
     },
     /// Find references
     #[command(after_help = SEARCH_HELP)]
-    Search {
-        /// Search terms; lists everything when empty
-        query: Vec<String>,
-        #[arg(long, value_enum, default_value_t)]
-        sort: Sort,
-        /// Reverse the sort order; unknown values stay last
+    Search(organize::SearchArgs),
+    /// List active tags with reference counts
+    Tags,
+    /// List active collections including subcollections
+    Collections,
+    /// List saved searches or remove a named search
+    Saved {
         #[arg(long)]
-        desc: bool,
-        #[arg(long)]
-        limit: Option<usize>,
-        #[arg(long, default_value_t = 0)]
-        offset: usize,
-        /// Search the trash instead
-        #[arg(long)]
-        trash: bool,
+        remove: Option<String>,
+        #[arg(long, requires = "remove")]
+        dry_run: bool,
     },
+    /// Display Markdown notes, replace from stdin or edit in VISUAL / EDITOR
+    Note {
+        item: String,
+        #[arg(long,conflicts_with_all=["stdin","dry_run"])]
+        edit: bool,
+        #[arg(long)]
+        stdin: bool,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Index PDFs attached to the given references or all active references
+    IndexPdf {
+        items: Vec<String>,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List candidate DOIs from the first two PDF pages without a network request
+    ExtractDoi { file: PathBuf },
     /// Print a citation
     Cite {
         #[arg(required = true)]
@@ -224,6 +242,9 @@ enum Command {
     },
     /// Export a bibliography
     Export {
+        /// Include members of this collection and its children
+        #[arg(long,conflicts_with_all=["ids","auto"])]
+        collection: Option<String>,
         /// Export only this item; may be repeated
         #[arg(long = "id", value_name = "ITEM")]
         ids: Vec<String>,
@@ -401,6 +422,10 @@ enum CiteFormat {
     Latex,
     /// key1,key2
     Key,
+    /// [@key1; @key2]
+    Pandoc,
+    /// Formatted references in plain text
+    Text,
 }
 
 /// What a command prints. `error` accompanies data only for partial success.
@@ -700,31 +725,21 @@ fn execute(command: Command, json: bool) -> Result<Response> {
             }
             Ok(Response::new(data, text).after(outcome))
         }
-        Command::Search {
-            query,
-            sort,
-            desc,
-            limit,
-            offset,
-            trash,
-        } => {
-            let options = Options {
-                sort,
-                descending: desc,
-                limit,
-                offset,
-                trash,
-            };
-            let page = open(false)?.search(&query.join(" "), &options)?;
-            let text = page.items.iter().map(summary).collect();
-            let data = json!({
-                "items": page.items,
-                "total": page.total,
-                "offset": offset,
-                "limit": limit,
-                "sort": sort,
-            });
-            Ok(Response::new(data, text))
+        Command::Search(args) => organize::search(args),
+        Command::Tags => organize::groups(false),
+        Command::Collections => organize::groups(true),
+        Command::Saved { remove, dry_run } => organize::saved(remove, dry_run),
+        Command::Note {
+            item,
+            edit,
+            stdin,
+            write,
+        } => organize::note(&item, edit, stdin, write),
+        Command::IndexPdf { items, dry_run } => organize::index(&items, dry_run),
+        Command::ExtractDoi { file } => {
+            let dois = crate::library::fulltext::doi_candidates(&file)?;
+            let text = dois.iter().map(|doi| format!("{doi}\n")).collect();
+            Ok(Response::new(json!({"dois":dois}), text))
         }
         Command::Cite { items, format } => {
             let library = open(false)?;
@@ -737,6 +752,8 @@ fn execute(command: Command, json: bool) -> Result<Response> {
             let citation = match format {
                 CiteFormat::Latex => format!("\\cite{{{}}}", keys.join(",")),
                 CiteFormat::Key => keys.join(","),
+                CiteFormat::Pandoc => format!("[@{}]", keys.join("; @")),
+                CiteFormat::Text => crate::citations::formatted(&items).trim_end().to_string(),
             };
             let data = json!({ "ids": ids, "keys": keys, "citation": citation });
             let mut response = Response::new(data, format!("{citation}\n"));
@@ -772,17 +789,26 @@ fn execute(command: Command, json: bool) -> Result<Response> {
             Ok(response)
         }
         Command::Export {
+            collection,
             ids,
             format,
             output,
             force,
             ..
-        } => export(&ids, format, output.as_deref(), force, json),
+        } => export(
+            &ids,
+            collection.as_deref(),
+            format,
+            output.as_deref(),
+            force,
+            json,
+        ),
     }
 }
 
 fn export(
     ids: &[String],
+    collection: Option<&str>,
     format: Format,
     output: Option<&Path>,
     force: bool,
@@ -794,7 +820,11 @@ fn export(
             "--output - writes the raw bibliography and cannot be combined with --json",
         ));
     }
-    let rendered = open(false)?.export(ids, format)?;
+    let library = open(false)?;
+    let rendered = match collection {
+        Some(name) => library.export_collection(name, format)?,
+        None => library.export(ids, format)?,
+    };
     let mut response = match output.filter(|_| !to_stdout) {
         // `data.content` carries the bibliography when --json is used without --output.
         None => Response::new(json!({ "content": rendered.text }), rendered.text),
@@ -988,6 +1018,17 @@ fn describe(item: &Item) -> String {
         ("revision", item.revision.to_string()),
         ("type", item.item_type.as_str().to_string()),
     ];
+    let org = &item.organization;
+    lines.push(("reading_status", org.reading_status.as_str().into()));
+    if !org.tags.is_empty() {
+        lines.push(("tags", org.tags.join(", ")));
+    }
+    if !org.collections.is_empty() {
+        lines.push(("collections", org.collections.join(", ")));
+    }
+    if !org.notes.is_empty() {
+        lines.push(("notes", org.notes.clone()));
+    }
     if !item.aliases.is_empty() {
         lines.push(("aliases", item.aliases.join(", ")));
     }

@@ -20,6 +20,18 @@ pub struct Rendered {
 /// Serialize items in the given order. Stale overrides stop the export because neither the
 /// override nor the new Unicode value is known to be what the user wants.
 pub fn render(items: &[Item], format: Format) -> Result<Rendered> {
+    let serialize: Option<fn(&[Item]) -> String> = match format {
+        Format::CslJson => Some(crate::citations::csl_json),
+        Format::Ris => Some(crate::citations::ris),
+        Format::Text => Some(crate::citations::formatted),
+        _ => None,
+    };
+    if let Some(serialize) = serialize {
+        return Ok(Rendered {
+            text: serialize(items),
+            warnings: vec![],
+        });
+    }
     let stale: Vec<Value> = items
         .iter()
         .flat_map(|item| {
@@ -172,10 +184,10 @@ impl<'a> Entry<'a> {
     fn container_field(&self) -> Option<&'static str> {
         match (self.item.item_type, self.format) {
             (ItemType::JournalArticle, Format::Biblatex) => Some("journaltitle"),
-            (ItemType::JournalArticle, Format::Bibtex) => Some("journal"),
+            (ItemType::JournalArticle, _) => Some("journal"),
             (ItemType::ConferencePaper | ItemType::Chapter, _) => Some("booktitle"),
             (ItemType::Preprint, Format::Biblatex) => Some("organization"),
-            (ItemType::Preprint, Format::Bibtex) => Some("howpublished"),
+            (ItemType::Preprint, _) => Some("howpublished"),
             (ItemType::Book | ItemType::Thesis, _) => None,
         }
     }
@@ -183,7 +195,7 @@ impl<'a> Entry<'a> {
     fn publisher_field(&self) -> &'static str {
         match (self.item.item_type, self.format) {
             (ItemType::Thesis, Format::Biblatex) => "institution",
-            (ItemType::Thesis, Format::Bibtex) => "school",
+            (ItemType::Thesis, _) => "school",
             _ => "publisher",
         }
     }
@@ -318,7 +330,7 @@ impl<'a> Entry<'a> {
             (ItemType::Book, _) => "book",
             (ItemType::Chapter, _) => "incollection",
             (ItemType::Preprint, Format::Biblatex) => "online",
-            (ItemType::Preprint, Format::Bibtex) => "misc",
+            (ItemType::Preprint, _) => "misc",
             (ItemType::Thesis, Format::Biblatex) => {
                 match thesis_type.as_deref() {
                     Some("phd") => self.braced("type", "phdthesis"),
@@ -331,7 +343,7 @@ impl<'a> Entry<'a> {
                 }
                 "thesis"
             }
-            (ItemType::Thesis, Format::Bibtex) => match thesis_type.as_deref() {
+            (ItemType::Thesis, _) => match thesis_type.as_deref() {
                 Some("phd") => "phdthesis",
                 Some("masters") => "mastersthesis",
                 other => {

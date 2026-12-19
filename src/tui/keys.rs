@@ -44,7 +44,9 @@ actions! {
     Sort "sort" ["s"] "Sort by the next column";
     Reverse "reverse" ["S"] "Reverse the sort order";
     Details "details" ["tab"] "Show or hide details";
-    Import "import" ["i"] "Import DOI, arXiv or bibliography";
+    Import "import" ["i"] "Import identifiers or bibliography";
+    Collections "collections" ["c"] "Browse collections";
+    Note "note" ["n"] "Edit Markdown notes";
     Fetch "fetch" ["R"] "Review fresh provider metadata";
     Add "add" ["a"] "Add a reference";
     Trash "trash" ["d"] "Move to trash or restore from trash";

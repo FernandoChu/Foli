@@ -243,7 +243,11 @@ impl Library {
                         );
                     }
                     Ok(m) if m.is_file() => {
-                        if let Ok(rendered) = snapshot.export(&[], target.format) {
+                        let rendered = match &target.collection {
+                            Some(name) => snapshot.export_collection(name, target.format),
+                            None => snapshot.export(&[], target.format),
+                        };
+                        if let Ok(rendered) = rendered {
                             let expected = format!("{MANAGED_HEADER}\n\n{}", rendered.text);
                             if m.len() != expected.len() as u64
                                 || fs::read(path).as_deref().ok() != Some(expected.as_bytes())
@@ -311,14 +315,14 @@ fn index_matches(db: &Connection, seq: i64, item: &Item) -> Result<bool> {
     .join("\n");
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM items_fts WHERE rowid=?1 AND title=?2
-        AND contributors=?3 AND abstract IS ?4 AND container_title IS ?5 AND keys=?6)",
+        AND contributors=?3 AND abstract IS ?4 AND container_title IS ?5 AND keys=?6 AND tags=?7 AND collections=?8 AND notes=?9)",
         params![
             seq,
             item.title(),
             names,
             item.text(TextField::Abstract),
             item.text(TextField::ContainerTitle),
-            keys
+            keys,item.organization.tags.join("\n"),item.organization.collections.join("\n"),item.organization.notes
         ],
         |r| r.get(0),
     )?)

@@ -149,7 +149,7 @@ fn invalid_input_and_missing_items_have_documented_exit_codes() {
         .run(&["add", "--json"])
         .expect_error(2, "invalid_input");
     sandbox
-        .run(&["search", "tag:thesis", "--json"])
+        .run(&["search", "tag:", "--json"])
         .expect_error(2, "invalid_input");
     sandbox
         .run(&["export", "--output", "-", "--json"])
