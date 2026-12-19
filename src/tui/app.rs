@@ -36,6 +36,9 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("recover", "", "Retry interrupted exports"),
     ("add", "[ID]", "Add a reference"),
     ("import", "[ID]", "Import identifiers or a bibliography"),
+    ("download", "", "Download or retry the current PDF"),
+    ("downloads", "", "Show PDF progress, sources and errors"),
+    ("cancel", "", "Cancel this reference’s PDF download"),
     ("fetch", "", "Review fresh metadata"),
     ("formula", "", "Edit the citation key formula"),
     ("regenerate", "", "Preview key changes"),
@@ -237,6 +240,9 @@ impl App {
         if app.library.has_pending_exports()? {
             app.jobs.start(Job::Recover);
         }
+        if app.library.has_download_work()? {
+            app.jobs.start(Job::Downloads);
+        }
         Ok(app)
     }
 
@@ -366,7 +372,27 @@ impl App {
         }
     }
 
+    fn download_lines(&self) -> Vec<String> {
+        match self.library.downloads() {
+            Ok(jobs) if jobs.is_empty() => vec!["No PDF requests yet".into()],
+            Ok(jobs) => jobs.iter().rev().map(|job| job.summary()).collect(),
+            Err(e) => vec![e.message],
+        }
+    }
+
     fn refresh_mode(&mut self) {
+        if let Mode::Review(screen) = &self.mode
+            && let Review::Report { title, scroll, .. } = screen.as_ref()
+            && title == "PDF downloads"
+        {
+            self.mode = Mode::Review(Box::new(Review::Report {
+                title: title.clone(),
+                scroll: *scroll,
+                lines: self.download_lines(),
+                confirm: None,
+            }));
+        }
+
         match &mut self.mode {
             Mode::Editor(editor) if !editor.saving && self.editing_batch.is_none() => {
                 if let Some(base) = &editor.base {
@@ -465,6 +491,11 @@ impl App {
 
     fn finish(&mut self, done: Done) {
         match done {
+            Done::Requested(Ok(message)) => {
+                self.info(format!("{message}  ·  :downloads for progress"));
+                self.jobs.start(Job::Downloads);
+            }
+            Done::Requested(Err(error)) => self.error(error.message),
             Done::Review { request, result } => self.finish_review(request, *result),
             Done::Saved { created, result } => self.finish_save(created, result),
             Done::Attached { form, result } => match result {
@@ -928,6 +959,22 @@ impl App {
             "recover" => self.jobs.start(Job::Recover),
             "add" if rest.is_empty() => self.run(Action::Add),
             "add" | "import" => self.import_input(rest),
+            "download" | "cancel" => {
+                if let Some(item) = self.require_current() {
+                    self.jobs.start(Job::Download {
+                        id: item.id,
+                        cancel: name == "cancel",
+                    });
+                }
+            }
+            "downloads" => {
+                self.mode = Mode::Review(Box::new(Review::Report {
+                    title: "PDF downloads".into(),
+                    scroll: 0,
+                    lines: self.download_lines(),
+                    confirm: None,
+                }))
+            }
             "fetch" => self.fetch(),
             "formula" => self.formula(false),
             "regenerate" => self.formula(true),

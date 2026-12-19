@@ -109,6 +109,12 @@ pub struct Attachment {
     /// Relative to the configured attachment directory.
     pub path: String,
     pub origin: Origin,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retrieved_at: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_identifier: Option<String>,
     pub media_type: String,
     pub label: Option<String>,
     pub primary: bool,

@@ -104,6 +104,7 @@ pub struct Config {
     pub exports: Vec<ExportProfile>,
     pub attachments: Attachments,
     pub backups: Backups,
+    pub downloads: Downloads,
     /// Commands by lowercase file extension, plus `default`.
     pub viewers: BTreeMap<String, CommandLine>,
     pub clipboard: Clipboard,
@@ -182,8 +183,27 @@ impl Default for Config {
             }],
             attachments: Attachments::default(),
             backups: Backups::default(),
+            downloads: Downloads::default(),
             viewers: BTreeMap::new(),
             clipboard: Clipboard::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Downloads {
+    pub on_identifier_import: bool,
+    pub providers: Vec<String>,
+    pub scihub_url: String,
+}
+
+impl Default for Downloads {
+    fn default() -> Self {
+        Self {
+            on_identifier_import: true,
+            providers: vec!["first_party".into(), "scihub".into()],
+            scihub_url: "https://sci-hub.se".into(),
         }
     }
 }
@@ -225,7 +245,33 @@ impl Config {
                 return Err(Error::io(format!("cannot read {}", path.display()), &error));
             }
         };
-        toml::from_str(&text).map_err(|error| Error::config(format!("{}: {error}", path.display())))
+        let config: Self = toml::from_str(&text)
+            .map_err(|error| Error::config(format!("{}: {error}", path.display())))?;
+        let providers = &config.downloads.providers;
+        for (index, name) in providers.iter().enumerate() {
+            if !matches!(name.as_str(), "first_party" | "scihub")
+                || providers[..index].contains(name)
+            {
+                return Err(Error::config(format!(
+                    "unknown or repeated download provider: {name}"
+                )));
+            }
+        }
+        if providers.iter().any(|p| p == "scihub")
+            && !url::Url::parse(&config.downloads.scihub_url).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+        {
+            return Err(Error::config(
+                "downloads.scihub_url must be an HTTPS origin",
+            ));
+        }
+        Ok(config)
     }
 
     pub fn lock_timeout(&self) -> Duration {

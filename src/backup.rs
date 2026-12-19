@@ -308,6 +308,12 @@ pub fn restore(snapshot: &Path, destination: &Path, dry_run: bool) -> Result<Rep
 
     let connection = Connection::open(paths.database())?;
     connection.execute_batch("PRAGMA foreign_keys = ON; DELETE FROM pending_work;")?;
+    if manifest.schema_version >= 5 {
+        connection.execute_batch(
+            "DELETE FROM download_stage;
+            UPDATE downloads SET state='cancelled' WHERE state IN ('queued','running');",
+        )?;
+    }
     // Migrations set this once, for new libraries. The snapshot had to turn it off.
     connection.pragma_update(None, "journal_mode", "WAL")?;
     let contents = inspect(&connection)?;

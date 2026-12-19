@@ -25,4 +25,5 @@ toml_edit = "0.22"
 unicode-normalization = "0.1"
 unicode-width = "0.2"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip"] }
+url = "2"
 uuid = { version = "1", features = ["v4"] }

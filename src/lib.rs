@@ -13,6 +13,7 @@ pub mod fsutil;
 pub mod launch;
 pub mod library;
 pub mod model;
+pub mod pdf;
 pub mod providers;
 pub mod search;
 pub mod text;

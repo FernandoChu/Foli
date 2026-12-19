@@ -21,6 +21,11 @@ use crate::{fsutil, launch};
 
 #[derive(Debug)]
 pub enum Job {
+    Downloads,
+    Download {
+        id: String,
+        cancel: bool,
+    },
     Recover,
     Review {
         request: u64,
@@ -79,6 +84,7 @@ pub struct Report {
 
 #[derive(Debug)]
 pub enum Done {
+    Requested(Result<String>),
     Review {
         request: u64,
         result: Box<Result<Update>>,
@@ -111,7 +117,7 @@ pub struct Jobs {
     threads: Vec<JoinHandle<()>>,
     /// Jobs whose result has not been received yet.
     pending: usize,
-    previews: usize,
+    detachable: usize,
 }
 
 impl Jobs {
@@ -124,7 +130,7 @@ impl Jobs {
             receiver,
             threads: Vec::new(),
             pending: 0,
-            previews: 0,
+            detachable: 0,
         }
     }
 
@@ -136,19 +142,20 @@ impl Jobs {
         let (paths, config) = (self.paths.clone(), self.config.clone());
         let sender = self.sender.clone();
         self.threads.retain(|thread| !thread.is_finished());
-        let preview = matches!(&job,Job::Review{task,..} if !task.writing());
-        self.previews += usize::from(preview);
+        let detachable =
+            matches!(job, Job::Downloads) || matches!(&job,Job::Review{task,..} if !task.writing());
+        self.detachable += usize::from(detachable);
         self.pending += 1;
         self.threads.push(std::thread::spawn(move || {
             let done = catch_unwind(AssertUnwindSafe(|| run(job, paths, config)));
-            let _ = sender.send((preview, done.unwrap_or(Done::Crashed)));
+            let _ = sender.send((detachable, done.unwrap_or(Done::Crashed)));
         }));
     }
 
-    /// A discarded lookup can finish after Esc. It has no side effects,
-    /// so it should never hold up quitting or finishing a pending save.
+    /// Discarded lookups are read-only. Downloads are persistent and can be
+    /// resumed on startup. Neither should hold up quitting or a pending save.
     pub fn pending_on_exit(&self) -> usize {
-        self.pending - self.previews
+        self.pending - self.detachable
     }
 
     pub fn pending(&self) -> usize {
@@ -156,8 +163,8 @@ impl Jobs {
     }
 
     pub fn poll(&mut self) -> Option<Done> {
-        let (preview, done) = self.receiver.try_recv().ok()?;
-        self.previews -= usize::from(preview);
+        let (detachable, done) = self.receiver.try_recv().ok()?;
+        self.detachable -= usize::from(detachable);
         self.pending -= 1;
         Some(done)
     }
@@ -166,8 +173,8 @@ impl Jobs {
         if self.pending == 0 {
             return None;
         }
-        let (preview, done) = self.receiver.recv_timeout(limit).ok()?;
-        self.previews -= usize::from(preview);
+        let (detachable, done) = self.receiver.recv_timeout(limit).ok()?;
+        self.detachable -= usize::from(detachable);
         self.pending -= 1;
         Some(done)
     }
@@ -176,6 +183,24 @@ impl Jobs {
 fn run(job: Job, paths: Paths, config: Config) -> Done {
     let open = |write: bool| Library::open(paths.clone(), config.clone(), write);
     match job {
+        Job::Download { id, cancel } => {
+            let result = open(true)
+                .and_then(|mut lib| lib.request_download(&id, cancel, false))
+                .map(|d| d.summary());
+            if cancel {
+                Done::Finished(result)
+            } else {
+                Done::Requested(result)
+            }
+        }
+        Job::Downloads => Done::Finished(open(true).and_then(|mut lib| {
+            lib.resume_downloads()?;
+            let last = lib.downloads()?.pop();
+            Ok(last.map_or_else(
+                || "Download queue empty".to_owned(),
+                |job| format!("PDF  {}  ·  :downloads for details", job.summary()),
+            ))
+        })),
         Job::Recover => Done::Finished(open(true).and_then(|lib| {
             let report = lib.recover()?;
             if let Some(e) = report.error(Kind::Failure) {

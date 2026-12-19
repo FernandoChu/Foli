@@ -94,6 +94,7 @@ impl Library {
             "trash":count("SELECT count(*) FROM items WHERE deleted_at IS NOT NULL")?,
             "attachments":count("SELECT count(*) FROM attachments")?,
             "undo_steps":count("SELECT count(*) FROM undo_log")?,
+            "downloads":self.downloads()?,
             "pending":pending
         }))
     }

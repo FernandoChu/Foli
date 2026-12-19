@@ -779,6 +779,14 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
         if file.primary {
             facts.insert(0, "primary".into());
         }
+        if let Some(provider) = &file.provider {
+            let date = file
+                .retrieved_at
+                .as_deref()
+                .and_then(|s| s.get(..10))
+                .unwrap_or_default();
+            facts.push(format!("{provider} {date}"));
+        }
         if let Some(label) = &file.label {
             facts.push(format!("label {label}"));
         }

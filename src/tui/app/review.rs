@@ -335,7 +335,13 @@ impl App {
                 }
                 self.review(screen)
             }
-            Ok(Update::Saved(message, problem)) => {
+            Ok(Update::Saved(mut message, problem)) => {
+                if matches!(previous.as_deref(), Some(Review::Batch(_)))
+                    && self.library.has_download_work().unwrap_or(false)
+                {
+                    message.push_str("  ·  :downloads for PDF progress");
+                    self.jobs.start(Job::Downloads);
+                }
                 if matches!(previous.as_deref(), Some(Review::Report { .. })) {
                     self.selected.clear();
                     self.anchor = None;

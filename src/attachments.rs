@@ -2,7 +2,7 @@
 //!
 //! Hashing and copying happen before the library lock is taken. The copy is staged beside its
 //! destination and published under a new name, so no existing file is ever overwritten.
-//! Foli never deletes attached files.
+//! Detaching a file leaves it on disk.
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -75,6 +75,90 @@ struct Content {
     size: i64,
     mtime_ns: i64,
     sha256: String,
+}
+
+/// A validated, private file. Hash it outside the write transaction, then use the
+/// same collision handling as a manual copy under the library lock.
+pub(crate) struct Downloaded<'a> {
+    content: Content,
+    file: NamedTempFile,
+    provider: &'a str,
+    identifier: &'a str,
+}
+
+impl<'a> Downloaded<'a> {
+    pub(crate) fn new(file: NamedTempFile, provider: &'a str, identifier: &'a str) -> Result<Self> {
+        file.as_file()
+            .sync_all()
+            .map_err(|e| Error::io("cannot sync PDF", &e))?;
+        let content = observe(file.path())?;
+        Ok(Self {
+            content,
+            file,
+            provider,
+            identifier,
+        })
+    }
+
+    pub(crate) fn publish(
+        self,
+        db: &Connection,
+        item: &Item,
+        root: &Path,
+        template: &str,
+        published: &mut Option<PathBuf>,
+    ) -> Result<(String, &'static str)> {
+        let Self {
+            content,
+            file,
+            provider,
+            identifier,
+        } = self;
+        for a in &item.attachments {
+            let path = root.join(&a.path);
+            if fs::metadata(&path).is_ok_and(|m| m.is_file() && size(&m) == content.size)
+                && observe(&path).is_ok_and(|other| other.sha256 == content.sha256)
+            {
+                return Ok((a.id.clone(), "skipped"));
+            }
+        }
+        let name = FileName::new(template, item, None, Some("pdf"))?;
+        let (path, origin) = settle(
+            db,
+            None,
+            root,
+            &name,
+            &content,
+            Placement::Staged(file),
+            published,
+        )?;
+        let id = Uuid::new_v4().to_string();
+        let origin = if origin == Origin::Copied {
+            Origin::Downloaded
+        } else {
+            origin
+        };
+        db.execute(
+            "INSERT INTO attachments(id,item_id,original_name,path,origin,media_type,is_primary,
+                size,mtime_ns,sha256,created_at,provider,retrieved_at,download_identifier)
+             VALUES(?1,?2,?3,?3,?4,'application/pdf',?5,?6,?7,?8,?9,?10,?9,?11)",
+            params![
+                id,
+                item.id,
+                path,
+                origin,
+                item.attachments.is_empty(),
+                content.size,
+                content.mtime_ns,
+                content.sha256,
+                db::now(db)?,
+                provider,
+                identifier
+            ],
+        )?;
+        touch(db, &item.id)?;
+        Ok((id, "saved"))
+    }
 }
 
 enum Placement {
@@ -682,7 +766,7 @@ fn elsewhere(connection: &Connection, item: &Item, content: &Content) -> Result<
 }
 
 /// Remove a file this operation created if the matching database change was not committed.
-fn discard_unless_saved<T>(result: &Result<T>, published: Option<PathBuf>) {
+pub(crate) fn discard_unless_saved<T>(result: &Result<T>, published: Option<PathBuf>) {
     if result.is_err()
         && let Some(path) = published
     {

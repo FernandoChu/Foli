@@ -624,3 +624,42 @@ fn startup_replays_pending_exports_and_reports_show_in_the_tui() {
         s.press(KeyCode::Esc);
     }
 }
+
+#[test]
+fn pdf_queue_reports_progress_cancels_and_skips_on_restart() {
+    let mut s = Session::new(&[
+        r#"{"key":"paper","title":"Paper","type":"preprint","identifiers":[{"scheme":"arxiv","value":"1706.03762"}]}"#,
+    ]);
+    let mut other = s.other();
+    other.request_download("paper", false, false).unwrap();
+    s.keys(":downloads");
+    s.press(KeyCode::Enter);
+    s.shows("paper  queued");
+    other
+        .connection
+        .execute(
+            "UPDATE downloads SET state='running',provider='first_party',bytes=4096",
+            [],
+        )
+        .unwrap();
+    assert!(s.app.check_external());
+    s.shows("first_party  4 KiB");
+    s.press(KeyCode::Esc);
+    s.keys(":cancel");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    assert_eq!(other.downloads().unwrap()[0].state, "cancelled");
+    let path = s.path("manual.pdf");
+    fs::write(&path, "local copy").unwrap();
+    other.attach("paper", &path, &Default::default()).unwrap();
+    other.request_download("paper", false, false).unwrap();
+    s.app = App::new(other.paths.clone(), Config::default(), KeyMap::default()).unwrap();
+    s.finish_jobs();
+    assert_eq!(other.downloads().unwrap()[0].state, "skipped");
+    s.keys(":download");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    s.keys(":downloads");
+    s.press(KeyCode::Enter);
+    s.shows("PDF already attached");
+}

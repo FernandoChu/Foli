@@ -4,11 +4,11 @@ Foli is a personal, Linux-first reference manager with an interactive terminal i
 
 Foli starts with an empty SQLite database. It can link individual files already in `~/Library`. It does not scan that directory on startup or depend on a Zotero installation, database, export or migration. Better BibTeX provides the inspiration for configurable citation keys. Exact compatibility with another application's output is outside the project scope.
 
-Milestones 1 through 4 are implemented. See the [user guide](README.md) for terminal controls, CLI commands, import and refresh workflows, backup, recovery and configuration.
+Milestones 1 through 5 are implemented. See the [user guide](README.md) for terminal controls, CLI commands, import and refresh workflows, PDF downloads, backup, recovery and configuration.
 
 ## First usable release
 
-Run `foli` to browse the library interactively, or use a subcommand such as `foli search "category theory" --json` from a script. Either interface can add a reference, attach a file and retrieve the citation key. Foli updates `~/Library.bib` after changes from either interface. Automatic PDF retrieval follows in Milestone 5.
+Run `foli` to browse the library interactively, or use a subcommand such as `foli search "category theory" --json` from a script. Either interface can add a reference, attach a file and retrieve the citation key. Foli updates `~/Library.bib` after changes from either interface. Accepted identifier imports also queue PDF retrieval by default.
 
 | User goal | Acceptance test |
 | --- | --- |
@@ -73,7 +73,7 @@ printf '%s\n' '{"year":2015}' | foli update "$id" --stdin --if-revision "$revisi
 - **Discovery and selection.** Accept UUIDs and exact citation keys or aliases. Return the UUID, primary key and record revision in item results. Never choose a write target by fuzzy matching. Search supports deterministic sorting, `--limit` and `--offset`. An empty search succeeds with an empty list.
 - **Structured output.** With `--json`, write one JSON object to stdout with `schema_version`, `data`, `warnings` and `error`. Provide stable error codes, a human-readable message and a retryable flag. Keep progress and logs on stderr. Disable color in JSON. Raw bibliography output via `--output -` is mutually exclusive with `--json`.
 - **Input and retries.** Support manual creation and partial updates from JSON on stdin, plus batch bibliography import. An update only changes supplied fields. Use `--if-revision` with the revision from the last read to reject stale writes. Return the existing item for an exact identifier repeat, with `created: false`. Detect duplicate attachments by content. Report ambiguous matches for review. Return results per input in batch order.
-- **Side effects.** Support `--dry-run` for imports and mutations. Show planned changes without writing library data, files or jobs. Once downloads ship, allow `--no-download` on identifier imports and `foli download` for an explicit retry. Require explicit confirmation flags for permanent deletion and overwriting a manual export. Open external viewers only on an explicit `open` command.
+- **Side effects.** Support `--dry-run` for imports and mutations. Show planned changes without writing library data, files or jobs. Allow `--no-download` on identifier imports and `foli download` for an explicit retry. Require explicit confirmation flags for permanent deletion and overwriting a manual export. Open external viewers only on an explicit `open` command.
 - **Exit codes.** Use 0 for success, 1 for operational failure, 2 for invalid input, 3 for a missing item, 4 for a conflict or busy library and 5 for partial success. If the record was saved but an export or download failed, return 5 with the saved ID and the failed step so callers can retry just that step.
 
 ## Library layout and data model
@@ -262,9 +262,9 @@ Use `Esc` to return to the previous view. Bind `y` to copy the primary key immed
 
 ### Milestone 5 — Automatic PDF downloads
 
-- [ ] Add the persistent download queue, provider order, per-item progress, cancellation, retry and resume on startup. Test `--no-download`, explicit CLI retries and job ownership across processes. Keep successful metadata imports usable after any download failure.
-- [ ] Simulate publisher success, a login page followed by Sci-Hub fallback, a missing DOI, invalid content and failure of both providers. Verify the first valid result stops further requests.
-- [ ] Interrupt a batch, restart Foli and check for duplicate files, lost jobs and leftover partial files. Verify filenames, source information and protection of locally edited PDFs.
+- [x] Add the persistent download queue, provider order, per-item progress, cancellation, retry and resume on startup. Test `--no-download`, explicit CLI retries and job ownership across processes. Keep successful metadata imports usable after any download failure.
+- [x] Simulate publisher success, a login page followed by Sci-Hub fallback, a missing DOI, invalid content and failure of both providers. Verify the first valid result stops further requests.
+- [x] Interrupt a batch, restart Foli and check for duplicate files, lost jobs and leftover partial files. Verify filenames, source information and protection of locally edited PDFs.
 
 ### Milestone 6 — Refinements
 

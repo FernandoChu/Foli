@@ -24,6 +24,7 @@ use crate::model::{
 use crate::search;
 
 pub mod check;
+pub mod downloads;
 pub mod imports;
 pub mod keys;
 pub mod recovery;
@@ -1122,7 +1123,7 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
     item.attachments = db::rows(
         connection,
         "SELECT id, original_name, path, origin, media_type, label, is_primary, size, mtime_ns,
-                sha256, created_at
+                sha256, created_at, provider, retrieved_at, download_identifier
          FROM attachments WHERE item_id = ?1 ORDER BY seq",
         [id],
         |row| {
@@ -1138,6 +1139,9 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
                 mtime_ns: row.get(8)?,
                 sha256: row.get(9)?,
                 created_at: row.get(10)?,
+                provider: row.get(11)?,
+                retrieved_at: row.get(12)?,
+                download_identifier: row.get(13)?,
             })
         },
     )?;

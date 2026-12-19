@@ -2,12 +2,13 @@
 
 Foli is a personal reference manager for Linux with an interactive terminal interface and a CLI.
 Look up papers by DOI or arXiv ID, paste a bibliography, organize attachments and maintain a
-BibLaTeX or BibTeX file. Only identifier lookup and metadata refresh need a network connection.
-[PLAN.md](PLAN.md) tracks the milestones. Automatic PDF retrieval is planned for Milestone 5.
+BibLaTeX or BibTeX file. Identifier lookup, metadata refresh and PDF retrieval need a network connection.
+[PLAN.md](PLAN.md) tracks the milestones. See [PDF downloads](#pdf-downloads) for provider settings.
 
 ## Build and test
 
 Foli needs stable Rust 1.89 or later and a C compiler for the bundled SQLite.
+For PDF downloads, put Poppler’s `pdfinfo` on your PATH. Other features work without it.
 
 ```sh
 cargo build --release --locked
@@ -80,7 +81,8 @@ into the empty title of a new reference also opens this screen.
 - Exact matches keep their existing record. Possible matches by title, first author and year
   start unchecked. Select them explicitly to keep a separate reference.
 - Press `Ctrl-S` in the review screen to save the checked entries or `Esc` to cancel.
-  Use `f` to attach a local file after import.
+  New identifier imports start PDF downloads in the background. Use `:downloads` to check
+  progress or `f` to attach a local file.
 
 Press `R` on a reference to compare its metadata with the provider. Foli protects fields that
 differ from the previous provider snapshot and fields with LaTeX overrides. For a manual or
@@ -161,7 +163,47 @@ Use the revision from the last `show` as `$revision`. A refresh reports `changes
 the proposed value in `source`. `history --json` includes original entries and provider responses.
 These can contain private data, including file paths in imported bibliographies.
 
-### Bibliography support
+## PDF downloads
+
+Foli tries arXiv or the publisher first. If that fails, **the default fallback sends the DOI to
+Sci-Hub**. It sends no publisher cookies, credentials or local record details. An arXiv record
+can supply a related publication DOI. Without a DOI the fallback is skipped.
+
+To use only first-party sources, set `providers = ["first_party"]` under `[downloads]` in
+`~/.config/foli/config.toml`. To stop automatic requests for future imports, set
+`on_identifier_import = false`. Explicit requests still work with the configured providers.
+An empty list disables all providers. Restart the TUI after changing these settings.
+
+| Task | TUI | CLI |
+| --- | --- | --- |
+| See progress, sources and failure reasons | `:downloads` | `foli downloads --json` |
+| Download or retry a paper | `:download` | `foli download ITEM --json` |
+| Cancel a queued or active job | `:cancel` | `foli download ITEM --cancel` |
+| See the saved file and its source | `F` | `foli show ITEM --json` |
+
+The TUI acts on the current reference. In the CLI, use a citation key or UUID for `ITEM`.
+The CLI waits for requested files. You can inspect or cancel them from a second terminal.
+To skip retrieval for a single import, use `foli add 1706.03762 --no-download` or
+`foli import --stdin --no-download`. Previews, duplicates, manual JSON entry, imported
+bibliographies and metadata refreshes never start automatic downloads.
+
+An automatic download failure returns exit code 5. The reference and citation key are saved.
+In JSON, inspect `data.download` for a single addition or each new row’s `data.download` and
+the batch’s `data.download_failures`. The `attempts` list describes unsuccessful sources, even
+when a later one worked. Use `foli download ITEM` to retry just the PDF.
+
+One job runs at a time per library. Opening the TUI restarts interrupted transfers from the
+beginning. Failed and cancelled jobs wait for an explicit retry. Repeated requests skip an
+existing PDF for the same identifier and version. A manually attached PDF counts as the
+paper unless its label contains “supplement”. Downloads preserve existing files, annotations
+and primary attachment choices.
+
+Foli limits PDFs to 200 MiB, checks that Poppler can read the file and compares identifiers
+found in its metadata. A mismatch appears in the attempt details. Some PDFs contain no
+identifiers, so check the document if the source is uncertain. Sites that require interactive
+sign-in or JavaScript may fail.
+
+## Bibliography support
 
 Foli preserves supplied keys, converts names and accents to Unicode, and retains math and protected
 capitalization as LaTeX overrides. It supports `@string` definitions and one level of `crossref`.
@@ -276,6 +318,11 @@ automatic = true
 [attachments]
 directory = "~/Library"
 filename = "{title} - {authors} ({year})"   # also {key}
+
+[downloads]
+on_identifier_import = true
+providers = ["first_party", "scihub"]
+scihub_url = "https://sci-hub.se"
 
 [clipboard]
 citation = "\\cite{{keys}}"                 # {keys} is replaced by key1,key2

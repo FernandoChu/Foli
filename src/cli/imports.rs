@@ -11,7 +11,7 @@ pub(super) enum InputFormat {
     Identifiers,
 }
 
-pub(super) fn identifier(input: &str, dry_run: bool) -> Result<Response> {
+pub(super) fn identifier(input: &str, dry_run: bool, no_download: bool) -> Result<Response> {
     if input.trim().lines().count() != 1 {
         return Err(Error::invalid(
             "use import --stdin for multiple identifiers",
@@ -19,7 +19,9 @@ pub(super) fn identifier(input: &str, dry_run: bool) -> Result<Response> {
     }
     let drafts = open(false)?.prepare(input, false)?;
     drafts[0].patch.as_ref().map_err(Clone::clone)?;
-    let outcome = open(!dry_run)?.import(&drafts, dry_run)?;
+    let mut library = open(!dry_run)?;
+    library.config.downloads.on_identifier_import &= !no_download;
+    let outcome = library.import(&drafts, dry_run)?;
     let added = outcome.value[0].as_ref().map_err(Clone::clone)?;
     let mut data = item_data(&added.item, dry_run);
     data["created"] = json!(added.created);
@@ -37,10 +39,14 @@ pub(super) fn identifier(input: &str, dry_run: bool) -> Result<Response> {
             dry_run,
         )
     };
-    Ok(Response::new(data, text).after(outcome))
+    let mut response = Response::new(data, text).after(outcome);
+    if library.automatic_downloads() {
+        downloads::finish_import(&mut library, &mut response, false, dry_run);
+    }
+    Ok(response)
 }
 
-pub(super) fn batch(format: InputFormat, dry_run: bool) -> Result<Response> {
+pub(super) fn batch(format: InputFormat, dry_run: bool, no_download: bool) -> Result<Response> {
     let mut input = String::new();
     std::io::stdin()
         .read_to_string(&mut input)
@@ -52,7 +58,9 @@ pub(super) fn batch(format: InputFormat, dry_run: bool) -> Result<Response> {
     };
     let drafts = open(false)?.prepare(&input, bibliography)?;
     let can_write = !dry_run && drafts.iter().any(|d| d.patch.is_ok());
-    let outcome = open(can_write)?.import(&drafts, !can_write)?;
+    let mut library = open(can_write)?;
+    library.config.downloads.on_identifier_import &= !no_download;
+    let outcome = library.import(&drafts, !can_write)?;
     let mut text = String::new();
     let mut rows = vec![];
     let mut created = 0;
@@ -112,6 +120,9 @@ pub(super) fn batch(format: InputFormat, dry_run: bool) -> Result<Response> {
                 ),
             ))
         };
+    }
+    if !bibliography && library.automatic_downloads() {
+        downloads::finish_import(&mut library, &mut response, true, dry_run);
     }
     Ok(response)
 }

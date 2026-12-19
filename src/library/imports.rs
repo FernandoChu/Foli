@@ -182,6 +182,7 @@ impl Library {
     }
 
     pub fn import(&mut self, drafts: &[Draft], dry_run: bool) -> Result<Outcome<Batch>> {
+        let automatic = self.automatic_downloads();
         let formula = self.config.citekeys.formula.clone();
         self.mutate(dry_run, |db| {
             let mut batch = Change {
@@ -191,7 +192,13 @@ impl Library {
             };
             for draft in drafts {
                 db.execute_batch("SAVEPOINT entry")?;
-                match insert(db, draft, &formula) {
+                let saved = insert(db, draft, &formula).and_then(|change| {
+                    if automatic && draft.input.is_some() && change.value.created {
+                        downloads::enqueue(db, &change.value.item.id)?;
+                    }
+                    Ok(change)
+                });
+                match saved {
                     Ok(change) => {
                         batch.touched.extend(change.touched);
                         batch.warnings.extend(change.warnings);
@@ -471,8 +478,10 @@ mod tests {
             [Scheme::Arxiv, Scheme::Doi, Scheme::Doi]
         );
         let preview = lib.import(&drafts, true).unwrap();
+        assert!(lib.downloads().unwrap().is_empty());
         assert!(!lib.paths.home.join("Library.bib").exists());
         let result = lib.import(&drafts, false).unwrap();
+        assert_eq!(lib.downloads().unwrap().len(), 2);
         assert_eq!(result.value.len(), 5);
         let added = |index: usize| result.value[index].as_ref().unwrap();
         assert_eq!(added(0).item.key, "smithEquivalentCategories2020");
@@ -495,8 +504,23 @@ mod tests {
             panic!("repeat hit the network")
         });
         let duplicate = lib.import(&repeat, false).unwrap();
+        assert_eq!(lib.downloads().unwrap().len(), 2);
         assert!(duplicate.value.iter().all(|v| !v.as_ref().unwrap().created));
         assert_eq!(lib.search_ids("", &Default::default()).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn disabled_downloads_queue_nothing_on_identifier_import() {
+        let (_dir, mut lib) = library();
+        lib.config.downloads.on_identifier_import = false;
+        let drafts = lib.identifiers("1706.03762v3", fixture);
+        assert!(
+            lib.import(&drafts, false).unwrap().value[0]
+                .as_ref()
+                .unwrap()
+                .created
+        );
+        assert!(lib.downloads().unwrap().is_empty());
     }
 
     #[test]

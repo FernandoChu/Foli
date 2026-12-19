@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/002_attachments.sql"),
     include_str!("schema/003_imports.sql"),
     include_str!("schema/004_undo.sql"),
+    include_str!("schema/005_downloads.sql"),
 ];
 
 pub(crate) const CURRENT_SCHEMA: i64 = MIGRATIONS.len() as i64;

@@ -18,6 +18,7 @@ use crate::search::{Options, Sort};
 use crate::text::printable_lines;
 use crate::{fsutil, launch, tui};
 
+mod downloads;
 mod imports;
 mod recovery;
 use imports::InputFormat;
@@ -123,6 +124,9 @@ enum Command {
     Add {
         #[arg(conflicts_with = "stdin")]
         identifier: Option<String>,
+        /// Skip automatic PDF retrieval
+        #[arg(long)]
+        no_download: bool,
         /// Read one JSON object from stdin
         #[arg(long)]
         stdin: bool,
@@ -132,6 +136,9 @@ enum Command {
     },
     /// Import BibTeX, BibLaTeX, or one DOI or arXiv ID per line
     Import {
+        /// Skip automatic PDF retrieval for identifier input
+        #[arg(long)]
+        no_download: bool,
         #[arg(long, value_enum, default_value_t)]
         format: InputFormat,
         #[arg(long, required = true)]
@@ -139,6 +146,17 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Fetch or retry a PDF for an existing reference
+    Download {
+        item: String,
+        /// Cancel a pending or running download
+        #[arg(long)]
+        cancel: bool,
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// List download progress, sources and any failures
+    Downloads,
     /// Refresh provider metadata, protecting local edits
     Refresh {
         item: String,
@@ -501,20 +519,31 @@ fn open(write: bool) -> Result<Library> {
 fn execute(command: Command, json: bool) -> Result<Response> {
     match command {
         Command::Import {
-            format, dry_run, ..
-        } => imports::batch(format, dry_run),
+            format,
+            dry_run,
+            no_download,
+            ..
+        } => imports::batch(format, dry_run, no_download),
+        Command::Download {
+            item,
+            cancel,
+            dry_run,
+        } => downloads::request(&item, cancel, dry_run),
+        Command::Downloads => downloads::list(),
         Command::Refresh { item, write } => imports::refresh(&item, write),
         Command::Formula { set, ids, dry_run } => imports::formula(set, ids, dry_run),
         Command::Regenerate { items, apply, .. } => imports::regenerate(items, apply),
         Command::Add {
             identifier: Some(id),
             dry_run,
+            no_download,
             ..
-        } => imports::identifier(&id, dry_run),
+        } => imports::identifier(&id, dry_run, no_download),
         Command::Add {
             identifier: None,
             stdin,
             dry_run,
+            ..
         } => {
             let patch = read_patch(stdin)?;
             let outcome = open(!dry_run)?.add(&patch, dry_run)?;
