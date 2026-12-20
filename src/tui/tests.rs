@@ -15,7 +15,8 @@ use super::app::{App, Mode};
 use super::editor::Prompt;
 use super::keys::KeyMap;
 use super::view;
-use crate::config::{CommandLine, Config, Paths};
+use super::theme::Palette;
+use crate::config::{CommandLine, Config, Paths, Theme};
 use crate::library::Library;
 use crate::model::{Item, Patch, TextField};
 
@@ -158,6 +159,15 @@ const ONE: &str = r#"{"type":"book","title":"Alpha","key":"one","year":2001,
 const TWO: &str = r#"{"type":"book","title":"Beta","key":"two","year":1999,
     "contributors":[{"family":"Gödel","given":"Kurt"}]}"#;
 
+/// The colors the tests expect, unless they choose a theme.
+fn palette() -> &'static Palette {
+    Palette::of(Theme::default())
+}
+
+fn on_cursor(cell: &ratatui::buffer::Cell) -> bool {
+    Some(cell.bg) == palette().cursor.bg
+}
+
 #[test]
 fn the_everyday_workflow() {
     let mut session = Session::new(&[]);
@@ -278,7 +288,6 @@ fn column_choices_survive_restart_and_invalid_input() {
 
 #[test]
 fn wide_terminals_keep_columns_together_and_show_whole_keys() {
-    use ratatui::style::Modifier;
     let key = "forsbergFiniteAxiomatisationInductiveInductive2012";
     let item = ONE.replace(r#""key":"one""#, &format!(r#""key":"{key}""#));
     let mut s = Session::new(&[&item]);
@@ -296,13 +305,12 @@ fn wide_terminals_keep_columns_together_and_show_whole_keys() {
         let header = screen.lines().nth(1).unwrap();
         assert_eq!(header.find("Authors"), Some(84), "{command}");
         let edge = &s.terminal.backend().buffer()[(199, 2)];
-        assert!(edge.modifier.contains(Modifier::REVERSED), "{command}");
+        assert!(on_cursor(edge), "{command}");
     }
 }
 
 #[test]
 fn details_follow_the_terminal_width() {
-    use ratatui::style::Modifier;
     let mut s = Session::new(&[ONE, TWO]);
     s.keys("j");
     // Where the top left corner of the details goes.
@@ -325,10 +333,10 @@ fn details_follow_the_terminal_width() {
         // The cursor stays on its reference and ends with the list.
         assert_eq!(s.app.cursor, 1);
         let edge = corner.filter(|at| at.0 > 0).map_or(width, |at| at.0 - 1);
-        assert!(buffer[(0, 3)].modifier.contains(Modifier::REVERSED));
-        assert!(buffer[(edge - 1, 3)].modifier.contains(Modifier::REVERSED));
+        assert!(on_cursor(&buffer[(0, 3)]));
+        assert!(on_cursor(&buffer[(edge - 1, 3)]));
         if edge < width {
-            assert!(!buffer[(edge, 3)].modifier.contains(Modifier::REVERSED));
+            assert!(!on_cursor(&buffer[(edge, 3)]));
         }
     }
     // Columns that are hidden leave their space to the details.
@@ -363,6 +371,40 @@ fn details_show_the_type() {
     s.shows("Type          conference_paper ");
     s.keys("j");
     s.shows("Type          book ");
+}
+
+#[test]
+fn catppuccin_mocha_colors_the_list_details_and_mode() {
+    use ratatui::style::{Color, Modifier};
+    assert_eq!(Theme::default(), Theme::CatppuccinMocha);
+    let mut s = Session::new(&[ONE, TWO]);
+    let screen = s.screen();
+    let at = |text: &str| {
+        let mut lines = screen.lines().enumerate();
+        let (y, line) = lines.find(|(_, line)| line.contains(text)).unwrap();
+        let x = line[..line.find(text).unwrap()].chars().count();
+        (x as u16, y as u16)
+    };
+    let buffer = s.terminal.backend().buffer();
+    assert_eq!(buffer[at("1999")].fg, Color::Rgb(0xfa, 0xb3, 0x87));
+    // The list is sorted by title.
+    assert_eq!(buffer[at("Title")].fg, Color::Rgb(0xcb, 0xa6, 0xf7));
+    assert_ne!(buffer[at("Year")].fg, buffer[at("Title")].fg);
+    let label = &buffer[at("Authors       Max")];
+    assert!(label.modifier.contains(Modifier::BOLD));
+    assert_eq!(buffer[at("Max Zorn")].fg, Color::Rgb(0x74, 0xc7, 0xec));
+    assert_eq!(buffer[at(" NORMAL ")].bg, Color::Rgb(0x89, 0xb4, 0xfa));
+}
+
+#[test]
+fn the_terminal_theme_keeps_to_the_terminal_palette() {
+    use ratatui::style::Color;
+    let mut s = Session::new(&[ONE, TWO]);
+    s.app.theme = Theme::Terminal;
+    s.screen();
+    let buffer = s.terminal.backend().buffer();
+    let rgb = |color| matches!(color, Color::Rgb(..));
+    assert!(!buffer.content().iter().any(|cell| rgb(cell.fg) || rgb(cell.bg)));
 }
 
 #[test]
@@ -403,21 +445,20 @@ fn details_beside_the_list_wrap_long_values() {
 }
 
 #[test]
-fn secondary_columns_are_dim_except_in_highlighted_rows() {
-    use ratatui::style::Modifier;
+fn secondary_columns_have_their_own_colors_except_in_highlighted_rows() {
     let mut s = Session::new(&[ONE, TWO]);
-    let dim = |s: &mut Session, text: &str, row: u16| {
+    let fg = |s: &mut Session, text: &str, row: u16| {
         let screen = s.screen();
         let x = screen.lines().nth(row.into()).unwrap().find(text).unwrap();
-        let buffer = s.terminal.backend().buffer();
-        buffer[(x as u16, row)].modifier.contains(Modifier::DIM)
+        s.terminal.backend().buffer()[(x as u16, row)].fg
     };
-    assert!(!dim(&mut s, "2001", 2) && !dim(&mut s, "one", 2));
-    assert!(!dim(&mut s, "Beta", 3));
-    assert!(dim(&mut s, "1999", 3) && dim(&mut s, "two", 3));
+    let title = fg(&mut s, "Alpha", 2);
+    assert!(fg(&mut s, "2001", 2) == title && fg(&mut s, "one", 2) == title);
+    let title = fg(&mut s, "Beta", 3);
+    assert!(fg(&mut s, "1999", 3) != title && fg(&mut s, "two", 3) != title);
     s.keys("v");
     s.keys("j");
-    assert!(!dim(&mut s, "2001", 2) && !dim(&mut s, "1999", 3));
+    assert_eq!(fg(&mut s, "1999", 3), fg(&mut s, "Beta", 3));
 }
 
 #[test]
@@ -1499,16 +1540,18 @@ fn help_uses_the_width_of_the_terminal_without_cutting_descriptions() {
 
 #[test]
 fn guide_distinguishes_keys_actions_and_separators_across_modes() {
-    use ratatui::style::{Color, Modifier};
+    use ratatui::style::Modifier;
     let mut s = Session::new(&[ONE]);
     s.shows(" NORMAL  ? Help · q Quit · a Add");
     let bar = s.terminal.backend().buffer();
-    assert!(bar[(1, 23)].modifier.contains(Modifier::REVERSED));
-    assert_eq!(bar[(9, 23)].fg, Color::Cyan);
+    let p = palette();
+    assert_eq!(Some(bar[(1, 23)].bg), p.modes.normal.bg);
+    assert_eq!(Some(bar[(9, 23)].fg), p.key.fg);
     assert!(bar[(9, 23)].modifier.contains(Modifier::BOLD));
-    assert_eq!(bar[(11, 23)].fg, Color::Gray);
+    assert_eq!(Some(bar[(11, 23)].fg), p.action.fg);
     assert!(bar[(11, 23)].modifier.is_empty());
-    assert!(bar[(16, 23)].modifier.contains(Modifier::DIM));
+    assert_eq!(Some(bar[(16, 23)].fg), p.separator.fg);
+    assert_ne!(p.separator.fg, p.action.fg);
     s.keys("e");
     s.shows(" INSERT  Tab Next · Shift-Tab Previous · Ctrl-S Save · Esc Cancel");
     s.keys("!");

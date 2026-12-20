@@ -4,7 +4,7 @@
 use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph};
 
@@ -16,25 +16,18 @@ use super::editor::{Editor, EditorLayout, FieldId, Prompt};
 use super::help::{Help, Hint, Page, Row, Section, sections};
 use super::input::{Input, columns, fit, pad, split_columns};
 use super::keys::Action;
+use super::theme::Palette;
 use crate::attachments::{FileStatus, authors};
 use crate::config::Format;
+use crate::search::Sort;
 use crate::model::{Item, RelationType, Role, TextField};
-
-const ACCENT: Style = Style::new().fg(Color::Cyan);
-const KEY: Style = ACCENT.add_modifier(Modifier::BOLD);
-const ACTION: Style = Style::new().fg(Color::Gray);
-const SEPARATOR: Style = ACTION.add_modifier(Modifier::DIM);
-const DIM: Style = Style::new().add_modifier(Modifier::DIM);
-const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
-const ERROR: Style = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
-const WARNING: Style = Style::new().fg(Color::Yellow);
-const REVERSED: Style = Style::new().add_modifier(Modifier::REVERSED);
 
 /// Width of the editor's label column, including the change marker.
 const LABELS: u16 = 16;
 const ABSTRACT_ROWS: usize = 5;
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    let p = Palette::of(app.theme);
     let area = frame.area();
     if area.width < 40 || area.height < 10 {
         if let Mode::Editor(editor) = &mut app.mode {
@@ -58,12 +51,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             let side = if main.width >= 78 {
                 let [side, table] =
                     Layout::horizontal([Constraint::Length(30), Constraint::Min(40)]).areas(main);
-                library(frame, table, app);
+                library(p, frame, table, app);
                 side
             } else {
                 main
             };
-            let block = Block::bordered().title(format!(" {} ", browse.title));
+            let title = Span::styled(format!(" {} ", browse.title), p.panel_title);
+            let block = Block::bordered().border_style(p.border).title(title);
             let inner = block.inner(side);
             frame.render_widget(block, side);
             let offset = (browse.cursor + 1).saturating_sub(inner.height as usize);
@@ -75,7 +69,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 .take(inner.height as usize)
             {
                 let style = if i == browse.cursor {
-                    REVERSED
+                    p.cursor
                 } else {
                     Style::new()
                 };
@@ -87,24 +81,24 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 );
             }
         }
-        Mode::Review(screen) => review(frame, main, screen),
-        Mode::Help(screen) => help(frame, main, app, screen),
-        Mode::Export(export) => preview(frame, main, export),
+        Mode::Review(screen) => review(p, frame, main, screen),
+        Mode::Help(screen) => help(p, frame, main, app, screen),
+        Mode::Export(export) => preview(p, frame, main, export),
         Mode::Editor(_) => {}
-        _ => library(frame, main, app),
+        _ => library(p, frame, main, app),
     }
     app.mode = mode;
     if let Mode::Editor(form) = &mut app.mode {
-        editor(frame, main, form);
+        editor(p, frame, main, form);
     }
     match &app.mode {
-        Mode::Copy => copy_menu(frame, main, app.citation()),
-        Mode::Attach(form) => attach(frame, main, form),
-        Mode::Files(list) => files(frame, main, list),
+        Mode::Copy => copy_menu(p, frame, main, app.citation()),
+        Mode::Attach(form) => attach(p, frame, main, form),
+        Mode::Files(list) => files(p, frame, main, list),
         _ => {}
     }
-    message_line(frame, message, app);
-    hint_line(frame, hints, app);
+    message_line(p, frame, message, app);
+    hint_line(p, frame, hints, app);
 }
 
 fn line(frame: &mut Frame, area: Rect, row: u16, content: impl Into<Line<'static>>) {
@@ -129,7 +123,7 @@ fn input(frame: &mut Frame, area: Rect, field: &Input, active: bool, style: Styl
 }
 
 /// A centered box, at most as large as the available area.
-fn popup(frame: &mut Frame, area: Rect, width: u16, height: u16, title: &str) -> Rect {
+fn popup(p: &Palette, frame: &mut Frame, area: Rect, width: u16, height: u16, title: &str) -> Rect {
     let width = width.min(area.width);
     let height = height.min(area.height);
     let outer = Rect::new(
@@ -139,7 +133,7 @@ fn popup(frame: &mut Frame, area: Rect, width: u16, height: u16, title: &str) ->
         height,
     );
     let title = format!(" {} ", fit(title, usize::from(width).saturating_sub(6)));
-    let block = Block::bordered().title(title).border_style(ACCENT);
+    let block = Block::bordered().title(title).border_style(p.accent);
     let inner = block.inner(outer);
     frame.render_widget(Clear, outer);
     frame.render_widget(block, outer);
@@ -175,9 +169,9 @@ fn split(area: Rect, columns: Columns) -> (Rect, Option<Rect>) {
     }
 }
 
-fn library(frame: &mut Frame, area: Rect, app: &mut App) {
+fn library(p: &Palette, frame: &mut Frame, area: Rect, app: &mut App) {
     let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    line(frame, header, 0, header_line(app, area.width.into()));
+    line(frame, header, 0, header_line(p, app, area.width.into()));
     let (list, details_area) = if app.details && !app.ids.is_empty() {
         split(body, app.columns)
     } else {
@@ -187,15 +181,25 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App) {
 
     let widths = Widths::new(list.width.into(), app.columns);
     let titles = ["", "Title", "Authors", "Year", "File", "Citation key"];
-    let heading = BOLD.add_modifier(Modifier::UNDERLINED);
-    line(frame, columns, 0, widths.row(titles, heading, heading));
+    let mut headings = [p.heading; 6];
+    let sorted = match app.sort {
+        Sort::Title => Some(1),
+        Sort::Author => Some(2),
+        Sort::Year => Some(3),
+        Sort::Key => Some(5),
+        Sort::Added => None,
+    };
+    if let Some(column) = sorted {
+        headings[column] = p.sorted;
+    }
+    line(frame, columns, 0, widths.row(titles, headings, p.heading));
 
     let height = usize::from(rows.height);
     app.page = height.saturating_sub(1).max(1);
     app.offset = scrolled(app.offset, app.cursor, height);
     app.offset = app.offset.min(app.ids.len().saturating_sub(height));
     if app.ids.is_empty() {
-        empty(frame, rows, app);
+        empty(p, frame, rows, app);
     }
     for row in 0..height {
         let index = app.offset + row;
@@ -212,18 +216,21 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App) {
             &file_mark(item),
             &item.key,
         ];
-        let mut style = if selected { WARNING } else { Style::new() };
-        if current {
-            style = style.patch(REVERSED);
-        }
+        let list = &p.list;
+        let mut styles = [Style::new(), list.title, list.authors, list.year, list.file, list.key];
+        let mut gap = Style::new();
         // Highlighted rows keep one style so that they read as a unit.
-        let secondary = if selected || current { style } else { DIM };
-        line(frame, rows, row as u16, widths.row(cells, style, secondary));
+        if selected || current {
+            let base = if selected { p.chosen } else { Style::new() };
+            gap = if current { base.patch(p.cursor) } else { base };
+            styles = [gap; 6];
+        }
+        line(frame, rows, row as u16, widths.row(cells, styles, gap));
     }
     if let Some(details_area) = details_area
         && let Some(item) = app.current()
     {
-        details(frame, details_area, &item);
+        details(p, frame, details_area, &item);
     }
 }
 
@@ -307,25 +314,23 @@ impl Widths {
             + with_gap(columns.key, KEY_FULL)
     }
 
-    /// Cells in display order. `secondary` styles the year and everything after it.
-    fn row(&self, cells: [&str; 6], style: Style, secondary: Style) -> Line<'static> {
-        let [mark, title, authors, year, file, key] = cells;
-        let mut main = format!("{} {}{GAP}", pad(mark, 1), pad(title, self.title));
-        if self.authors > 0 {
-            main.push_str(&pad(authors, self.authors));
-            main.push_str(GAP);
-        }
-        let mut rest = format!("{}{GAP}{}", pad(year, 4), pad(file, 5));
-        if self.key > 0 {
-            rest.push_str(GAP);
-            rest.push_str(&pad(key, self.key));
+    /// Cells in display order, each with its style. `gap` styles the space between them.
+    fn row(&self, cells: [&str; 6], styles: [Style; 6], gap: Style) -> Line<'static> {
+        let widths = [1, self.title, self.authors, 4, 5, self.key];
+        let mut spans = Vec::new();
+        for (index, ((cell, style), width)) in cells.iter().zip(styles).zip(widths).enumerate() {
+            // A hidden column takes no gap either.
+            if width == 0 {
+                continue;
+            }
+            if index > 0 {
+                spans.push(Span::styled(if index == 1 { " " } else { GAP }, gap));
+            }
+            spans.push(Span::styled(pad(cell, width), style));
         }
         // The cursor row is highlighted up to the edge.
-        rest.push_str(&" ".repeat(self.blank));
-        Line::from(vec![
-            Span::styled(main, style),
-            Span::styled(rest, secondary),
-        ])
+        spans.push(Span::styled(" ".repeat(self.blank), gap));
+        Line::from(spans)
     }
 }
 
@@ -354,7 +359,7 @@ fn file_mark(item: &Item) -> String {
     }
 }
 
-fn header_line(app: &App, width: usize) -> Line<'static> {
+fn header_line(p: &Palette, app: &App, width: usize) -> Line<'static> {
     let arrow = if app.descending { "desc" } else { "asc" };
     let count = app.ids.len();
     let noun = if count == 1 {
@@ -389,12 +394,12 @@ fn header_line(app: &App, width: usize) -> Line<'static> {
         text.push_str(&format!(" | search: {}", app.query));
     }
     Line::from(vec![
-        Span::styled(" Foli ", ACCENT.add_modifier(Modifier::BOLD)),
+        Span::styled(" Foli ", p.brand),
         Span::raw(fit(&text, width.saturating_sub(6))),
     ])
 }
 
-fn empty(frame: &mut Frame, area: Rect, app: &App) {
+fn empty(p: &Palette, frame: &mut Frame, area: Rect, app: &App) {
     let (message, hints): (&str, &[(Action, &str)]) = if app.trash && app.query.is_empty() {
         (
             "Trash is empty.",
@@ -423,7 +428,7 @@ fn empty(frame: &mut Frame, area: Rect, app: &App) {
         }
         let hint = Line::from(vec![
             Span::raw("  Press "),
-            Span::styled(crate::text::printable(&key), KEY),
+            Span::styled(crate::text::printable(&key), p.key),
             Span::raw(format!(" {text}")),
         ]);
         if hint.width() <= usize::from(area.width) {
@@ -433,72 +438,74 @@ fn empty(frame: &mut Frame, area: Rect, app: &App) {
     }
 }
 
-fn details(frame: &mut Frame, area: Rect, item: &Item) {
+fn details(p: &Palette, frame: &mut Frame, area: Rect, item: &Item) {
     // The list may shorten the key, so use all the room between the corners.
     let key = fit(&item.key, usize::from(area.width).saturating_sub(4));
     let block = Block::bordered()
-        .border_style(DIM)
-        .title(format!(" {key} "));
+        .border_style(p.border)
+        .title(Span::styled(format!(" {key} "), p.panel_title));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let width = usize::from(inner.width);
+    let d = &p.details;
     // A tall panel has room to show long values in full.
     let value_rows = if inner.height >= 20 { 4 } else { 1 };
 
     let mut lines: Vec<Line> = wrap(item.title(), width)
         .into_iter()
         .take(2)
-        .map(|text| styled(text, BOLD))
+        .map(|text| styled(text, p.bold))
         .collect();
     let people = |role: Role| {
-        let people = item.contributors.iter().filter(|p| p.role == role);
-        people.map(|p| p.display()).collect::<Vec<_>>().join("; ")
+        let people = item.contributors.iter().filter(|person| person.role == role);
+        people.map(|person| person.display()).collect::<Vec<_>>().join("; ")
     };
     let org = &item.organization;
+    let keys = |keys: Vec<&str>| keys.join(", ");
     let mut facts = vec![
         // As written in the editor and in `type:` searches.
-        ("Type", item.item_type.as_str().to_owned()),
-        ("Authors", people(Role::Author)),
+        ("Type", item.item_type.as_str().to_owned(), d.kind),
+        ("Authors", people(Role::Author), d.people),
         (
             "Corrections",
-            item.corrections
-                .iter()
-                .map(|c| c.key.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
+            keys(item.corrections.iter().map(|c| c.key.as_str()).collect()),
+            d.corrections,
         ),
         (
             "Corrects",
-            item.relations
-                .iter()
-                .filter(|r| r.relation == RelationType::IsCorrectionOf)
-                .map(|r| r.target_key.as_str())
-                .collect::<Vec<_>>()
-                .join(", "),
+            keys(
+                item.relations
+                    .iter()
+                    .filter(|r| r.relation == RelationType::IsCorrectionOf)
+                    .map(|r| r.target_key.as_str())
+                    .collect(),
+            ),
+            d.corrections,
         ),
-        ("Editors", people(Role::Editor)),
-        ("Translators", people(Role::Translator)),
-        ("Tags", org.tags.join(", ")),
-        ("Collections", org.collections.join(", ")),
+        ("Editors", people(Role::Editor), d.people),
+        ("Translators", people(Role::Translator), d.people),
+        ("Tags", org.tags.join(", "), d.tags),
+        ("Collections", org.collections.join(", "), d.tags),
         (
             "Notes",
             org.notes.lines().next().unwrap_or_default().to_owned(),
+            d.notes,
         ),
     ];
     // The same labels as in the editor.
-    for (name, value) in [
-        ("Date", item.issued.as_deref()),
-        ("Published in", item.text(TextField::ContainerTitle)),
-        ("Publisher", item.text(TextField::Publisher)),
+    for (name, value, style) in [
+        ("Date", item.issued.as_deref(), d.date),
+        ("Published in", item.text(TextField::ContainerTitle), d.venue),
+        ("Publisher", item.text(TextField::Publisher), Style::new()),
     ] {
-        facts.push((name, value.unwrap_or_default().to_owned()));
+        facts.push((name, value.unwrap_or_default().to_owned(), style));
     }
     let identifiers: Vec<String> = item
         .identifiers
         .iter()
         .map(|identifier| format!("{} {}", identifier.scheme.as_str(), identifier.value))
         .collect();
-    facts.push(("Identifiers", identifiers.join(", ")));
+    facts.push(("Identifiers", identifiers.join(", "), d.link));
     let files: Vec<String> = item
         .attachments
         .iter()
@@ -507,28 +514,28 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
             None => file.path.clone(),
         })
         .collect();
-    facts.push(("Files", files.join(", ")));
+    facts.push(("Files", files.join(", "), d.files));
     let url = item.text(TextField::Url).unwrap_or_default();
-    facts.push(("URL", url.to_owned()));
-    facts.push(("Also cited as", item.aliases.join(", ")));
-    for (name, value) in facts {
+    facts.push(("URL", url.to_owned(), d.link));
+    facts.push(("Also cited as", item.aliases.join(", "), d.quiet));
+    for (name, value, style) in facts {
         if value.is_empty() {
             continue;
         }
         let values = wrap_rows(&value, width.saturating_sub(14), value_rows);
         for (row, value) in values.into_iter().enumerate() {
             lines.push(Line::from(vec![
-                Span::styled(pad(if row == 0 { name } else { "" }, 14), ACCENT),
-                Span::raw(value),
+                Span::styled(pad(if row == 0 { name } else { "" }, 14), d.label),
+                Span::styled(value, style),
             ]));
         }
     }
     if item.overrides.values().any(|value| value.stale) {
         let text = "The LaTeX override is outdated and pauses exports. Edit to update it.";
-        lines.push(styled(fit(text, width), WARNING));
+        lines.push(styled(fit(text, width), p.warning));
     }
     if let Some(text) = item.text(TextField::Abstract) {
-        lines.extend(wrap(text, width).into_iter().map(|text| styled(text, DIM)));
+        lines.extend(wrap(text, width).into_iter().map(|text| styled(text, d.summary)));
     }
     frame.render_widget(Paragraph::new(lines), inner);
 }
@@ -580,7 +587,7 @@ fn wrap_rows(text: &str, width: usize, rows: usize) -> Vec<String> {
 
 // ---- Status lines ----
 
-fn message_line(frame: &mut Frame, area: Rect, app: &App) {
+fn message_line(p: &Palette, frame: &mut Frame, area: Rect, app: &App) {
     let width = usize::from(area.width);
     if let Mode::Search { .. } | Mode::Command { .. } = &app.mode {
         let hint = match (&app.mode, &app.query_error) {
@@ -588,10 +595,10 @@ fn message_line(frame: &mut Frame, area: Rect, app: &App) {
             (_, Some(error)) => error.clone(),
             _ => "Filters: author: title: year: key: tag: collection: note: pdf: has:pdf".into(),
         };
-        return line(frame, area, 0, styled(fit(&hint, width), DIM));
+        return line(frame, area, 0, styled(fit(&hint, width), p.dim));
     }
     if let Some(status) = &app.status {
-        let style = if status.error { ERROR } else { ACCENT };
+        let style = if status.error { p.error } else { p.accent };
         return line(frame, area, 0, styled(fit(&status.text, width), style));
     }
     if let Mode::Help(help) = &app.mode {
@@ -600,7 +607,7 @@ fn message_line(frame: &mut Frame, area: Rect, app: &App) {
         } else {
             "Change keys in ~/.config/foli/keybindings.toml"
         };
-        line(frame, area, 0, styled(fit(hint, width), DIM));
+        line(frame, area, 0, styled(fit(hint, width), p.dim));
     }
 }
 
@@ -616,28 +623,28 @@ fn command_hint(text: &str, width: usize) -> String {
 }
 
 /// Render whole shortcuts in priority order. An empty key marks a plain status message.
-fn shortcut_line(
+fn shortcut_line(p: &Palette, 
     name: &str,
     width: usize,
     hints: impl IntoIterator<Item = (impl AsRef<str>, &'static str)>,
 ) -> Line<'static> {
     let mut result = Line::from(vec![
-        Span::styled(format!(" {name} "), REVERSED),
+        Span::styled(format!(" {name} "), p.mode(name)),
         Span::raw(" "),
     ]);
     let mut remaining = width.saturating_sub(result.width());
     let mut hints = hints.into_iter().peekable();
     let mut first = true;
     while let Some((key, action)) = hints.next() {
-        let key = Span::styled(crate::text::printable(key.as_ref()), KEY);
-        let label = Span::styled(action, ACTION);
-        let separator = Span::styled(if first { "" } else { " · " }, SEPARATOR);
+        let key = Span::styled(crate::text::printable(key.as_ref()), p.key);
+        let label = Span::styled(action, p.action);
+        let separator = Span::styled(if first { "" } else { " · " }, p.separator);
         let used =
             separator.width() + key.width() + usize::from(!key.content.is_empty()) + label.width();
         // Reserve room for the ellipsis unless this is the last hint.
         let tail = if hints.peek().is_some() { 2 } else { 0 };
         if used + tail > remaining {
-            result.push_span(Span::styled(if first { "…" } else { " …" }, SEPARATOR));
+            result.push_span(Span::styled(if first { "…" } else { " …" }, p.separator));
             break;
         }
         if !first {
@@ -654,13 +661,13 @@ fn shortcut_line(
     result
 }
 
-fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
+fn hint_line(p: &Palette, frame: &mut Frame, area: Rect, app: &App) {
     let width = usize::from(area.width);
     const CONFIRM: &[(&str, &str)] =
         &[("y/Enter", "Confirm"), ("j/k", "Scroll"), ("Esc", "Cancel")];
     let (name, hints): (&str, &[(&str, &str)]) = match &app.mode {
-        Mode::Search { input: field, .. } => return prompt(frame, area, "/", field),
-        Mode::Command { input: field } => return prompt(frame, area, ":", field),
+        Mode::Search { input: field, .. } => return prompt(p, frame, area, "/", field),
+        Mode::Command { input: field } => return prompt(p, frame, area, ":", field),
         Mode::Browse(_) => (
             "BROWSE",
             &[("j/k", "Move"), ("Enter", "Filter"), ("Esc", "Close")],
@@ -699,7 +706,7 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
                     let key = app.keys.key(action);
                     (!key.is_empty()).then_some((key, label))
                 });
-                return line(frame, area, 0, shortcut_line(name, width, bindings));
+                return line(frame, area, 0, shortcut_line(p, name, width, bindings));
             }
             (name, &[("", "Waiting for the next key")])
         }
@@ -758,7 +765,7 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
                 ],
             ),
         },
-        Mode::Help(help) if help.typing => return prompt(frame, area, "/", &help.search),
+        Mode::Help(help) if help.typing => return prompt(p, frame, area, "/", &help.search),
         Mode::Help(help) if !help.search.text().is_empty() => (
             "HELP",
             &[
@@ -851,19 +858,19 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
         frame,
         area,
         0,
-        shortcut_line(name, width, hints.iter().copied()),
+        shortcut_line(p, name, width, hints.iter().copied()),
     );
 }
 
-fn prompt(frame: &mut Frame, area: Rect, sign: &'static str, field: &Input) {
-    line(frame, area, 0, styled(sign, ACCENT));
+fn prompt(p: &Palette, frame: &mut Frame, area: Rect, sign: &'static str, field: &Input) {
+    line(frame, area, 0, styled(sign, p.accent));
     let rest = Rect::new(area.x + 1, area.y, area.width - 1, 1);
     input(frame, rest, field, true, Style::new());
 }
 
 // ---- Editor ----
 
-fn editor_header(frame: &mut Frame, title: Rect, notes: Rect, editor: &mut Editor) {
+fn editor_header(p: &Palette, frame: &mut Frame, title: Rect, notes: Rect, editor: &mut Editor) {
     // Put confirmations beside their prompt, away from a double-click on Save or Cancel.
     let mut area = if editor.prompt.is_some() {
         Rect::new(notes.x, notes.y + 1, notes.width, 1)
@@ -894,11 +901,12 @@ fn editor_header(frame: &mut Frame, title: Rect, notes: Rect, editor: &mut Edito
         let button = Rect::new(area.right() - width - 1, area.y, width, 1);
         area.width -= width + 1;
         let style = if matches!(label, "Discard" | "Reload") {
-            WARNING
+            p.warning
         } else {
-            ACCENT
+            p.accent
         };
-        frame.render_widget(styled(format!(" {label} "), style.patch(REVERSED)), button);
+        let style = style.add_modifier(Modifier::REVERSED);
+        frame.render_widget(styled(format!(" {label} "), style), button);
         editor.layout.buttons.push((button, key));
     }
     let title = if editor.prompt.is_some() { title } else { area };
@@ -912,11 +920,11 @@ fn editor_header(frame: &mut Frame, title: Rect, notes: Rect, editor: &mut Edito
         frame,
         title,
         0,
-        styled(name, ACCENT.add_modifier(Modifier::BOLD)),
+        styled(name, p.brand),
     );
 }
 
-fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
+fn editor(p: &Palette, frame: &mut Frame, area: Rect, editor: &mut Editor) {
     let [title, form, notes] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -931,7 +939,7 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
         max_scroll: (editor.fields.len() - 1).saturating_sub(height.saturating_sub(ABSTRACT_ROWS)),
         ..EditorLayout::default()
     };
-    editor_header(frame, title, notes, editor);
+    editor_header(p, frame, title, notes, editor);
     let rows = |index: usize| {
         if editor.fields[index].input.is_multiline() {
             ABSTRACT_ROWS
@@ -962,11 +970,11 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
         };
         let label = format!("{marker}{}", pad(field.label, usize::from(LABELS) - 2));
         let style = if active {
-            ACCENT.patch(REVERSED)
+            p.accent.add_modifier(Modifier::REVERSED)
         } else if field.theirs.is_some() {
-            WARNING
+            p.warning
         } else {
-            DIM
+            p.dim
         };
         let y = form.y + row as u16;
         frame.render_widget(styled(label, style), Rect::new(form.x, y, LABELS - 1, 1));
@@ -992,7 +1000,7 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
             }
         } else {
             editor.layout.fields.push((value, 0));
-            let style = if field.locked { DIM } else { Style::new() };
+            let style = if field.locked { p.dim } else { Style::new() };
             let editing = editing && !field.locked && field.id != FieldId::Type;
             input(frame, value, &field.input, editing, style);
         }
@@ -1001,30 +1009,30 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
     editor.scroll = scroll;
 
     let key = format!(" Citation key: {}", editor.key_preview);
-    line(frame, notes, 0, styled(fit(&key, width), ACCENT));
+    line(frame, notes, 0, styled(fit(&key, width), p.accent));
     if editor.prompt.is_none() {
         let field = editor.field();
         let hint = match (&field.theirs, editor.names_preview()) {
             (Some(theirs), _) => styled(
                 fit(&format!(" Changed elsewhere to: {theirs}"), width),
-                WARNING,
+                p.warning,
             ),
-            (None, Some(names)) => styled(fit(&format!(" {names}"), width), DIM),
-            (None, None) => styled(fit(&format!(" {}", field.hint), width), DIM),
+            (None, Some(names)) => styled(fit(&format!(" {names}"), width), p.dim),
+            (None, None) => styled(fit(&format!(" {}", field.hint), width), p.dim),
         };
         line(frame, notes, 1, hint);
     }
     let (text, style) = match (editor.prompt, &editor.error) {
-        (Some(Prompt::Overrides), message) => (message.clone().unwrap_or_default(), WARNING),
-        (Some(Prompt::Discard), _) => ("Discard your changes?".to_string(), WARNING),
+        (Some(Prompt::Overrides), message) => (message.clone().unwrap_or_default(), p.warning),
+        (Some(Prompt::Discard), _) => ("Discard your changes?".to_string(), p.warning),
         (Some(Prompt::Conflict), _) => (
             "Not saved: this reference was changed elsewhere.".to_string(),
-            ERROR,
+            p.error,
         ),
-        (None, Some(error)) => (error.clone(), ERROR),
+        (None, Some(error)) => (error.clone(), p.error),
         (None, None) if editor.outdated => (
             "Changed elsewhere. Saving will ask how to combine the changes.".to_string(),
-            WARNING,
+            p.warning,
         ),
         (None, None) => return,
     };
@@ -1038,8 +1046,8 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
 
 // ---- Popups ----
 
-fn copy_menu(frame: &mut Frame, area: Rect, citation: &str) {
-    let inner = popup(frame, area, 52, COPY_CHOICES.len() as u16 + 2, "Copy");
+fn copy_menu(p: &Palette, frame: &mut Frame, area: Rect, citation: &str) {
+    let inner = popup(p, frame, area, 52, COPY_CHOICES.len() as u16 + 2, "Copy");
     let width = usize::from(inner.width);
     for (row, (letter, name, help)) in COPY_CHOICES.iter().enumerate() {
         let help = if *name == "cite" {
@@ -1048,23 +1056,23 @@ fn copy_menu(frame: &mut Frame, area: Rect, citation: &str) {
             help.to_string()
         };
         let text = Line::from(vec![
-            Span::styled(format!(" {letter} "), KEY),
-            Span::styled(fit(&help, width.saturating_sub(3)), ACTION),
+            Span::styled(format!(" {letter} "), p.key),
+            Span::styled(fit(&help, width.saturating_sub(3)), p.action),
         ]);
         line(frame, inner, row as u16, text);
     }
 }
 
-fn attach(frame: &mut Frame, area: Rect, form: &AttachForm) {
+fn attach(p: &Palette, frame: &mut Frame, area: Rect, form: &AttachForm) {
     let verb = if form.relink.is_some() {
         "Relink a file of"
     } else {
         "Attach a file to"
     };
-    let inner = popup(frame, area, 76, 11, &format!("{verb} {}", form.key));
+    let inner = popup(p, frame, area, 76, 11, &format!("{verb} {}", form.key));
     let width = usize::from(inner.width);
     let mut field = |row: u16, label: &str, value: &Input, active: bool| {
-        let style = if active { ACCENT.patch(REVERSED) } else { DIM };
+        let style = if active { p.accent.add_modifier(Modifier::REVERSED) } else { p.dim };
         line(frame, inner, row, styled(pad(label, 8), style));
         let area = Rect::new(inner.x + 9, inner.y + row, inner.width - 9, 1);
         input(frame, area, value, active, Style::new());
@@ -1073,9 +1081,9 @@ fn attach(frame: &mut Frame, area: Rect, form: &AttachForm) {
     if form.relink.is_none() {
         field(1, "Label", &form.label, form.active == 1);
         let style = if form.active == 2 {
-            ACCENT.patch(REVERSED)
+            p.accent.add_modifier(Modifier::REVERSED)
         } else {
-            DIM
+            p.dim
         };
         line(frame, inner, 2, styled(pad("Primary", 8), style));
         let value = if form.primary { "[x]" } else { "[ ]" };
@@ -1085,7 +1093,7 @@ fn attach(frame: &mut Frame, area: Rect, form: &AttachForm) {
     match &form.preview {
         None => {
             let hint = "Tab completes paths. ~/ is your home directory.";
-            line(frame, inner, 4, styled(fit(hint, width), DIM));
+            line(frame, inner, 4, styled(fit(hint, width), p.dim));
         }
         Some(Ok(proposal)) => {
             let action = if proposal.copy {
@@ -1093,21 +1101,21 @@ fn attach(frame: &mut Frame, area: Rect, form: &AttachForm) {
             } else {
                 "Already in the attachment folder; links it in place:"
             };
-            line(frame, inner, 4, styled(fit(action, width), ACCENT));
+            line(frame, inner, 4, styled(fit(action, width), p.accent));
             let path = Input::new(&proposal.path.to_string_lossy());
             let (lines, _) = path.wrapped(width);
             for (row, text) in lines.into_iter().take(3).enumerate() {
                 line(frame, inner, row as u16 + 5, text);
             }
         }
-        Some(Err(error)) => line(frame, inner, 4, styled(fit(error, width), WARNING)),
+        Some(Err(error)) => line(frame, inner, 4, styled(fit(error, width), p.warning)),
     }
     if let Some(note) = &form.note {
-        line(frame, inner, 8, styled(fit(note, width), WARNING));
+        line(frame, inner, 8, styled(fit(note, width), p.warning));
     }
 }
 
-fn files(frame: &mut Frame, area: Rect, files: &Files) {
+fn files(p: &Palette, frame: &mut Frame, area: Rect, files: &Files) {
     let attachments = &files.item.attachments;
     let number = attachments.len().to_string().len() + 1;
     // Names tell the files apart. Widen the window for them and wrap what is still too long.
@@ -1120,13 +1128,13 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
     let mut entries: Vec<Vec<Line>> = Vec::new();
     if attachments.is_empty() {
         entries.push(vec![
-            styled("No files yet. Press F to attach one.", DIM),
-            styled("Press b for the browser extension.", DIM),
+            styled("No files yet. Press F to attach one.", p.dim),
+            styled("Press b for the browser extension.", p.dim),
         ]);
     }
     for (index, (file, status)) in attachments.iter().zip(&files.status).enumerate() {
         let style = if index == files.cursor {
-            REVERSED
+            p.cursor
         } else {
             Style::new()
         };
@@ -1146,14 +1154,14 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
             facts.push(format!("label {label}"));
         }
         let facts_style = match status {
-            FileStatus::Ok => DIM,
+            FileStatus::Ok => p.dim,
             FileStatus::Modified => {
                 facts.push("modified since it was attached".into());
-                DIM
+                p.dim
             }
             FileStatus::Missing => {
                 facts.push("missing: press l to relink".into());
-                ERROR
+                p.error
             }
         };
         let mut entry = Vec::new();
@@ -1182,7 +1190,7 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
     let height = entries.iter().map(Vec::len).sum::<usize>() + footer + 2;
     let title = format!("Files of {}", files.item.key);
     let height = u16::try_from(height).unwrap_or(u16::MAX);
-    let inner = popup(frame, area, outer, height, &title);
+    let inner = popup(p, frame, area, outer, height, &title);
 
     // Start at the earliest file that still leaves room for the current one.
     let room = usize::from(inner.height).saturating_sub(footer).max(1);
@@ -1198,14 +1206,14 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
     }
     let start = usize::from(inner.height).saturating_sub(question.len());
     for (row, text) in question.iter().enumerate() {
-        let text = styled(pad(text, width), WARNING);
+        let text = styled(pad(text, width), p.warning);
         line(frame, inner, (start + row) as u16, text);
     }
 }
 
 // ---- Export ----
 
-fn preview(frame: &mut Frame, area: Rect, export: &mut Export) {
+fn preview(p: &Palette, frame: &mut Frame, area: Rect, export: &mut Export) {
     let width = usize::from(area.width);
     let scope = match export.count {
         _ if export.all => "the whole library".to_string(),
@@ -1224,15 +1232,15 @@ fn preview(frame: &mut Frame, area: Rect, export: &mut Export) {
         frame,
         area,
         0,
-        styled(title, ACCENT.add_modifier(Modifier::BOLD)),
+        styled(title, p.brand),
     );
     let notes = u16::from(!export.warnings.is_empty());
     let body = Rect::new(area.x, area.y + 2, area.width, area.height - 2 - notes);
     match &export.lines {
-        None => line(frame, body, 0, styled(" Rendering...", DIM)),
+        None => line(frame, body, 0, styled(" Rendering...", p.dim)),
         Some(Err(error)) => {
             for (row, text) in wrap(error, width.saturating_sub(2)).into_iter().enumerate() {
-                line(frame, body, row as u16, styled(format!(" {text}"), ERROR));
+                line(frame, body, row as u16, styled(format!(" {text}"), p.error));
             }
         }
         Some(Ok(lines)) => {
@@ -1249,22 +1257,22 @@ fn preview(frame: &mut Frame, area: Rect, export: &mut Export) {
             count => format!(" (and {} more)", count - 1),
         };
         let text = fit(&format!(" Note: {first}{more}"), width);
-        line(frame, area, area.height - 1, styled(text, WARNING));
+        line(frame, area, area.height - 1, styled(text, p.warning));
     }
     if let Some(form) = &export.save {
-        save(frame, area, form);
+        save(p, frame, area, form);
     }
 }
 
-fn save(frame: &mut Frame, area: Rect, form: &SaveForm) {
-    let inner = popup(frame, area, 72, 5, "Write to file");
+fn save(p: &Palette, frame: &mut Frame, area: Rect, form: &SaveForm) {
+    let inner = popup(p, frame, area, 72, 5, "Write to file");
     let first = Rect::new(inner.x, inner.y, inner.width, 1);
     input(frame, first, &form.path, !form.busy, Style::new());
     let width = usize::from(inner.width);
     if form.busy {
-        line(frame, inner, 2, styled("Writing...", DIM));
+        line(frame, inner, 2, styled("Writing...", p.dim));
     } else if let Some(error) = &form.error {
-        line(frame, inner, 2, styled(fit(error, width), WARNING));
+        line(frame, inner, 2, styled(fit(error, width), p.warning));
     }
 }
 
@@ -1275,7 +1283,7 @@ const HELP_KEYS: (usize, usize) = (12, 19);
 /// The least width of a help column. Wide terminals fit several.
 const HELP_COLUMN: usize = 66;
 
-fn help(frame: &mut Frame, area: Rect, app: &App, help: &mut Help) {
+fn help(p: &Palette, frame: &mut Frame, area: Rect, app: &App, help: &mut Help) {
     let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
     let query = help.search.text().trim();
     let current = match () {
@@ -1284,7 +1292,7 @@ fn help(frame: &mut Frame, area: Rect, app: &App, help: &mut Help) {
         _ => "NORMAL",
     };
     let sections = sections(&app.keys, help.page, query, current);
-    line(frame, header, 0, help_header(help.page, query, &sections));
+    line(frame, header, 0, help_header(p, help.page, query, &sections));
 
     let rows = || {
         let parts = sections.iter().flat_map(|section| &section.parts);
@@ -1301,7 +1309,7 @@ fn help(frame: &mut Frame, area: Rect, app: &App, help: &mut Help) {
         let width = (width + 1) / count - 1; // with a blank column in between
         let boxes: Vec<_> = sections
             .iter()
-            .map(|section| help_box(section, width, keys))
+            .map(|section| help_box(p, section, width, keys))
             .collect();
         flow(boxes, count)
     };
@@ -1323,11 +1331,11 @@ fn help(frame: &mut Frame, area: Rect, app: &App, help: &mut Help) {
 }
 
 /// The pages, or the result of a search in all of them.
-fn help_header(page: Page, query: &str, sections: &[Section]) -> Line<'static> {
-    let mut spans = vec![Span::styled(" Help ", ACCENT.add_modifier(Modifier::BOLD))];
+fn help_header(p: &Palette, page: Page, query: &str, sections: &[Section]) -> Line<'static> {
+    let mut spans = vec![Span::styled(" Help ", p.brand)];
     if query.is_empty() {
         for known in Page::ALL {
-            let style = if known == page { REVERSED } else { ACTION };
+            let style = if known == page { p.tab } else { p.action };
             spans.push(Span::raw(" "));
             spans.push(Span::styled(format!(" {} ", known.title()), style));
         }
@@ -1345,18 +1353,18 @@ fn help_header(page: Page, query: &str, sections: &[Section]) -> Line<'static> {
 
 /// A bordered box. Its title looks like the mode in the bottom line. Subtitles must not look like
 /// keys, so they have another color and stand to the left of them.
-fn help_box(section: &Section, width: usize, keys: usize) -> Vec<Line<'static>> {
+fn help_box(p: &Palette, section: &Section, width: usize, keys: usize) -> Vec<Line<'static>> {
     let inner = width.saturating_sub(2);
     let rule = |ends: [&'static str; 2], title: &str, style: Style, hint: &Option<Hint>| {
         let [left, right] = ends;
         let length = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
-        let mut spans = vec![Span::styled(left, SEPARATOR)];
+        let mut spans = vec![Span::styled(left, p.separator)];
         if !title.is_empty() {
             let room = inner.saturating_sub(4);
             spans.push(Span::styled(format!(" {} ", fit(title, room)), style));
         }
         if let Some(hint) = hint {
-            let hint = help_hint(hint);
+            let hint = help_hint(p, hint);
             // Leave it out of narrow boxes instead of cutting it.
             if length(&spans) + length(&hint) < width {
                 spans.extend(hint);
@@ -1364,57 +1372,57 @@ fn help_box(section: &Section, width: usize, keys: usize) -> Vec<Line<'static>> 
         }
         let used = length(&spans);
         let line = "─".repeat(width.saturating_sub(used + 1));
-        spans.push(Span::styled(format!("{line}{right}"), SEPARATOR));
+        spans.push(Span::styled(format!("{line}{right}"), p.separator));
         Line::from(spans)
     };
     const INDENT: &str = "│   ";
     let room = width.saturating_sub(columns(INDENT) + 1);
     let row = |content: Vec<Span<'static>>| {
-        let mut spans = vec![Span::styled(INDENT, SEPARATOR)];
+        let mut spans = vec![Span::styled(INDENT, p.separator)];
         spans.extend(content);
-        spans.push(Span::styled("│", SEPARATOR));
+        spans.push(Span::styled("│", p.separator));
         Line::from(spans)
     };
     // Without a mode, the only part gives the box its title.
     let titled = !section.label.is_empty();
     let first = section.parts.first().map_or("", |part| part.title);
     let title = if titled { section.label } else { first };
-    let mut lines = vec![rule(["┌", "┐"], title, REVERSED, &section.hint)];
+    let mut lines = vec![rule(["┌", "┐"], title, p.mode(title), &section.hint)];
     for part in &section.parts {
         if titled && !part.title.is_empty() {
-            lines.push(rule(["├─", "┤"], part.title, BOLD, &part.hint));
+            lines.push(rule(["├─", "┤"], part.title, p.bold, &part.hint));
         }
         for Row { keys: label, text } in &part.rows {
             let mut label = label.as_str();
             if columns(label) > keys {
                 for part in wrap(label, room) {
-                    lines.push(row(vec![Span::styled(pad(&part, room), KEY)]));
+                    lines.push(row(vec![Span::styled(pad(&part, room), p.key)]));
                 }
                 label = "";
             }
             lines.push(row(vec![
-                Span::styled(pad(label, keys), KEY),
+                Span::styled(pad(label, keys), p.key),
                 Span::raw("  "),
-                Span::styled(pad(text, room.saturating_sub(keys + 2)), ACTION),
+                Span::styled(pad(text, room.saturating_sub(keys + 2)), p.action),
             ]));
         }
     }
-    lines.push(rule(["└", "┘"], "", SEPARATOR, &None));
+    lines.push(rule(["└", "┘"], "", p.separator, &None));
     lines
 }
 
 /// How to get to a mode, such as `press c, :tags or :saved`, to follow its title.
-fn help_hint(hint: &Hint) -> Vec<Span<'static>> {
+fn help_hint(p: &Palette, hint: &Hint) -> Vec<Span<'static>> {
     let mut spans = vec![
-        Span::styled("─ ", SEPARATOR),
-        Span::styled(format!("{} ", hint.words), ACTION),
+        Span::styled("─ ", p.separator),
+        Span::styled(format!("{} ", hint.words), p.action),
     ];
     for (index, key) in hint.keys.iter().enumerate() {
         if index > 0 {
             let last = index + 1 == hint.keys.len();
-            spans.push(Span::styled(if last { " or " } else { ", " }, ACTION));
+            spans.push(Span::styled(if last { " or " } else { ", " }, p.action));
         }
-        spans.push(Span::styled(crate::text::printable(key), KEY));
+        spans.push(Span::styled(crate::text::printable(key), p.key));
     }
     if !hint.keys.is_empty() {
         spans.push(Span::raw(" "));
@@ -1455,7 +1463,7 @@ fn flow(boxes: Vec<Vec<Line<'static>>>, count: usize) -> Vec<Vec<Line<'static>>>
     columns
 }
 
-fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
+fn review(p: &Palette, frame: &mut Frame, area: Rect, screen: &mut Review) {
     let width = usize::from(area.width);
     let height = usize::from(area.height);
     let mut show = |row: usize, text: &str, style: Style| {
@@ -1474,16 +1482,16 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
             } else {
                 "references"
             };
-            show(0, &format!("Permanently delete {count} {noun}?"), ERROR);
-            show(1, "This cannot be undone.", WARNING);
+            show(0, &format!("Permanently delete {count} {noun}?"), p.error);
+            show(1, "This cannot be undone.", p.warning);
             let copies: usize = records.iter().map(|r| r.removed.len()).sum();
             if *delete_files {
                 let noun = if copies == 1 { "copy" } else { "copies" };
-                show(2, &format!("Delete {copies} {noun} from disk"), ERROR);
+                show(2, &format!("Delete {copies} {noun} from disk"), p.error);
             } else if copies > 0 {
-                show(2, "Keep files on disk. Press f to toggle.", DIM);
+                show(2, "Keep files on disk. Press f to toggle.", p.dim);
             } else if records.iter().any(|r| !r.kept.is_empty()) {
-                show(2, "All files will stay on disk.", DIM);
+                show(2, "All files will stay on disk.", p.dim);
             }
             let mut rows = Vec::new();
             let mut add = |text: String, style| {
@@ -1491,16 +1499,16 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
                 rows.extend(lines.into_iter().map(|line| (line, style)));
             };
             for record in records {
-                add(format!("{} {}", record.key, record.title), BOLD);
+                add(format!("{} {}", record.key, record.title), p.bold);
                 for path in &record.removed {
                     if *delete_files {
-                        add(format!("  Delete copy  {path}"), WARNING);
+                        add(format!("  Delete copy  {path}"), p.warning);
                     } else {
-                        add(format!("  Keep file  {path}"), DIM);
+                        add(format!("  Keep file  {path}"), p.dim);
                     }
                 }
                 for path in &record.kept {
-                    add(format!("  Keep file  {path}"), DIM);
+                    add(format!("  Keep file  {path}"), p.dim);
                 }
             }
             let room = height.saturating_sub(4);
@@ -1512,20 +1520,20 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
         Review::Input(_) | Review::Note { .. } => {
             let field = match screen {
                 Review::Note { input, key, .. } => {
-                    show(0, &format!("Markdown notes for {key}"), ACCENT);
+                    show(0, &format!("Markdown notes for {key}"), p.accent);
                     show(
                         1,
                         "Private to your library. Ctrl-S saves. Esc discards edits.",
-                        DIM,
+                        p.dim,
                     );
                     input
                 }
                 Review::Input(field) => {
-                    show(0, "Import references", ACCENT);
+                    show(0, "Import references", p.accent);
                     show(
                         1,
                         "Review DOI, arXiv, ISBN or PMID per line, a PDF path or a bibliography.",
-                        DIM,
+                        p.dim,
                     );
                     field
                 }
@@ -1544,7 +1552,7 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
             scroll,
             ..
         } => {
-            show(0, title, ACCENT);
+            show(0, title, p.accent);
             for (i, text) in lines
                 .iter()
                 .skip(*scroll)
@@ -1562,7 +1570,7 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
             } else {
                 "Preparing review…"
             },
-            ACCENT,
+            p.accent,
         ),
         Review::Batch(list) => {
             let selected = list.rows.iter().filter(|r| r.selected).count();
@@ -1573,7 +1581,7 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
                     list.cursor + 1,
                     list.rows.len()
                 ),
-                ACCENT,
+                p.accent,
             );
             let visible = height - 5;
             let first = (list.cursor + 1).saturating_sub(visible);
@@ -1596,9 +1604,9 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
                     ),
                 };
                 let style = if i == list.cursor {
-                    REVERSED
+                    p.cursor
                 } else if row.result.is_err() {
-                    ERROR
+                    p.error
                 } else {
                     Style::new()
                 };
@@ -1616,24 +1624,24 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
                             year(item),
                             item.item_type.as_str()
                         ),
-                        BOLD,
+                        p.bold,
                     );
                     show(height - 3, item.title(), Style::new());
                     if let Some(id) = item.identifiers.first() {
-                        show(height - 2, &id.value, DIM)
+                        show(height - 2, &id.value, p.dim)
                     }
                     let note = if row.note.is_empty() && !a.created {
                         "Already in the library. No changes."
                     } else {
                         &row.note
                     };
-                    show(height - 1, note, WARNING);
+                    show(height - 1, note, p.warning);
                 }
                 Err(e) => {
                     for (i, text) in wrap(&e.message, width).iter().take(3).enumerate() {
-                        show(height - 4 + i, text, ERROR)
+                        show(height - 4 + i, text, p.error)
                     }
-                    show(height - 1, "Press e for manual entry or correction.", DIM);
+                    show(height - 1, "Press e for manual entry or correction.", p.dim);
                 }
             }
         }
@@ -1646,12 +1654,12 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
                     preview.changes.len(),
                     preview.protected.len()
                 ),
-                ACCENT,
+                p.accent,
             );
             show(
                 1,
                 "Protected values keep your edits. Only changes will be applied.",
-                DIM,
+                p.dim,
             );
             for (i, (label, diff)) in preview
                 .changes
@@ -1662,8 +1670,8 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
                 .take((height - 2) / 3)
                 .enumerate()
             {
-                show(2 + 3 * i, &format!("{label}  {}", diff.field), BOLD);
-                show(3 + 3 * i, &format!("  Saved     {}", diff.target), DIM);
+                show(2 + 3 * i, &format!("{label}  {}", diff.field), p.bold);
+                show(3 + 3 * i, &format!("  Saved     {}", diff.target), p.dim);
                 show(
                     4 + 3 * i,
                     &format!("  Provider  {}", diff.source),
@@ -1679,32 +1687,32 @@ fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
             show(
                 0,
                 "Citation key formula   Existing keys stay unchanged.",
-                ACCENT,
+                p.accent,
             );
             let (text, col) = input.window(width);
-            show(2, &text, BOLD);
+            show(2, &text, p.bold);
             match proposals {
-                Err(e) => show(3, &e.message, ERROR),
+                Err(e) => show(3, &e.message, p.error),
                 Ok(changes) => {
-                    show(3, "Preview for the selection or current reference", DIM);
-                    key_changes(frame, area, changes, *scroll);
+                    show(3, "Preview for the selection or current reference", p.dim);
+                    key_changes(p, frame, area, changes, *scroll);
                 }
             }
             frame.set_cursor_position((area.x + col, area.y + 2));
         }
         Review::Regenerate { changes, scroll } => {
-            show(0, "Regenerate citation keys?", ACCENT);
+            show(0, "Regenerate citation keys?", p.accent);
             show(
                 1,
                 "Check existing citations before renaming. Old keys stay as aliases.",
-                WARNING,
+                p.warning,
             );
-            key_changes(frame, area, changes, *scroll)
+            key_changes(p, frame, area, changes, *scroll)
         }
     }
 }
 
-fn key_changes(
+fn key_changes(p: &Palette, 
     frame: &mut Frame,
     area: Rect,
     changes: &[crate::library::keys::KeyChange],
@@ -1724,7 +1732,7 @@ fn key_changes(
             4 + i as u16,
             styled(
                 fit(&text, area.width.into()),
-                if c.collision { WARNING } else { Style::new() },
+                if c.collision { p.warning } else { Style::new() },
             ),
         );
     }

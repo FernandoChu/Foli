@@ -143,6 +143,16 @@ impl Format {
     ];
 }
 
+/// The colors of the interactive interface. `CatppuccinMocha` expects a dark background.
+/// `Terminal` uses the terminal's own palette, so it suits light backgrounds too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Theme {
+    #[default]
+    CatppuccinMocha,
+    Terminal,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
@@ -163,6 +173,7 @@ pub struct Config {
     /// Commands by lowercase file extension, plus `default`.
     pub viewers: BTreeMap<String, CommandLine>,
     pub clipboard: Clipboard,
+    pub theme: Theme,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -243,6 +254,7 @@ impl Default for Config {
             downloads: Downloads::default(),
             viewers: BTreeMap::new(),
             clipboard: Clipboard::default(),
+            theme: Theme::default(),
         }
     }
 }
@@ -430,6 +442,14 @@ mod tests {
         assert_eq!(config.citekeys.formula, "auth");
         assert_eq!(config.exports.len(), 1);
         assert!(toml::from_str::<Config>("[citekeys]\nformla = \"auth\"").is_err());
+    }
+
+    #[test]
+    fn themes_are_named_in_kebab_case() {
+        assert_eq!(Config::default().theme, Theme::CatppuccinMocha);
+        let config: Config = toml::from_str("theme = \"terminal\"").unwrap();
+        assert_eq!(config.theme, Theme::Terminal);
+        assert!(toml::from_str::<Config>("theme = \"mocha\"").is_err());
     }
 
     #[test]

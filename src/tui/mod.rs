@@ -8,6 +8,7 @@ mod jobs;
 mod keys;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod view;
 
 use std::io::{self, Stdout, stdout};

@@ -104,6 +104,11 @@ accepts `auto` to restore automatic sizing. The title gets the remaining space, 
 Details appear beside the list in terminals of at least 200 columns and below it in narrower ones.
 They start with the type, such as `journal_article`. Search for `type:book` to list references of
 one type.
+
+Foli uses the [Catppuccin Mocha](https://catppuccin.com/palette) colors, made for dark backgrounds:
+authors, dates, links and files each get their own color, and each mode its own badge. On a light
+background, set `theme = "terminal"` at the top of `config.toml` to use your terminal's colors.
+`r` applies a change.
 The layout follows the terminal when you resize it. Set widths apply to every terminal size, so
 prefer `auto` if you switch between displays.
 
@@ -605,6 +610,7 @@ external paths or commands.
 
 ```toml
 lock_timeout_ms = 5000
+theme = "catppuccin-mocha"  # or "terminal"
 
 [citekeys]
 formula = "auth.lower + shorttitle(3,3) + year"

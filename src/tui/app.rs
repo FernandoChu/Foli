@@ -17,7 +17,7 @@ use super::input::Input;
 use super::jobs::{Done, FileChange, Job, Jobs, Report, crashed};
 use super::keys::{Action, KeyMap, Lookup};
 use crate::attachments::{FileStatus, Proposal};
-use crate::config::{Config, Format, Paths};
+use crate::config::{Config, Format, Paths, Theme};
 use crate::error::{Error, Result};
 use crate::library::Library;
 use crate::model::{Item, Origin, Scheme, TextField, bare_arxiv, bare_doi};
@@ -230,6 +230,7 @@ pub struct App {
     paths: Paths,
     citation: String,
     pub keys: KeyMap,
+    pub theme: Theme,
     pub mode: Mode,
     pub status: Option<Status>,
     pub trash: bool,
@@ -273,6 +274,7 @@ impl App {
             version: library.data_version()?,
             library,
             citation: config.clipboard.citation.clone(),
+            theme: config.theme,
             jobs: Jobs::new(paths.clone(), config),
             paths,
             keys,
@@ -923,6 +925,7 @@ impl App {
                     Ok(config) => {
                         self.jobs.set_formula(config.citekeys.formula.clone());
                         self.library.config.citekeys = config.citekeys;
+                        self.theme = config.theme;
                     }
                     Err(error) => return self.error(error.message),
                 }
