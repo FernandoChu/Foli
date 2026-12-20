@@ -147,27 +147,47 @@ fn popup(frame: &mut Frame, area: Rect, width: u16, height: u16, title: &str) ->
 
 // ---- Library ----
 
-fn library(frame: &mut Frame, area: Rect, app: &mut App) {
-    let details_height = if app.details && area.height >= 16 && !app.ids.is_empty() {
-        (area.height * 2 / 5).min(12)
-    } else {
-        0
-    };
-    let [header, columns, rows, details_area] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(1),
-        Constraint::Length(details_height),
-    ])
-    .areas(area);
-    line(frame, header, 0, header_line(app, area.width.into()));
+/// From this width on, details go beside the list instead of below it.
+const BESIDE: u16 = 200;
+/// The least room for details beside the list, including a blank column between them.
+const DETAILS_MIN: u16 = 60;
 
-    let widths = Widths::new(area.width.into(), app.columns);
-    let titles = widths.row(" ", "Title", "Authors", "Year", "File", "Citation key");
-    frame.render_widget(
-        styled(titles, BOLD.add_modifier(Modifier::UNDERLINED)),
-        columns,
-    );
+/// Divide the space between the list and the details, if there is room for them.
+fn split(area: Rect, columns: Columns) -> (Rect, Option<Rect>) {
+    if area.width >= BESIDE {
+        let most = area.width - DETAILS_MIN;
+        let list = u16::try_from(Widths::wanted(columns)).map_or(most, |width| width.min(most));
+        let [list, _, details] = Layout::horizontal([
+            Constraint::Length(list),
+            Constraint::Length(1),
+            Constraint::Min(1),
+        ])
+        .areas(area);
+        (list, Some(details))
+    } else if area.height >= 15 {
+        let height = ((area.height + 1) * 2 / 5).min(12);
+        let [list, details] =
+            Layout::vertical([Constraint::Min(2), Constraint::Length(height)]).areas(area);
+        (list, Some(details))
+    } else {
+        (area, None)
+    }
+}
+
+fn library(frame: &mut Frame, area: Rect, app: &mut App) {
+    let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    line(frame, header, 0, header_line(app, area.width.into()));
+    let (list, details_area) = if app.details && !app.ids.is_empty() {
+        split(body, app.columns)
+    } else {
+        (body, None)
+    };
+    let [columns, rows] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(list);
+
+    let widths = Widths::new(list.width.into(), app.columns);
+    let titles = ["", "Title", "Authors", "Year", "File", "Citation key"];
+    let heading = BOLD.add_modifier(Modifier::UNDERLINED);
+    line(frame, columns, 0, widths.row(titles, heading, heading));
 
     let height = usize::from(rows.height);
     app.page = height.saturating_sub(1).max(1);
@@ -183,21 +203,23 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App) {
         let Some(item) = app.item(index) else {
             continue;
         };
-        let text = widths.row(
-            if selected { "*" } else { " " },
+        let cells = [
+            if selected { "*" } else { "" },
             item.title(),
             &authors(item),
             &year(item),
             &file_mark(item),
             &item.key,
-        );
+        ];
         let mut style = if selected { WARNING } else { Style::new() };
         if current {
             style = style.patch(REVERSED);
         }
-        line(frame, rows, row as u16, styled(text, style));
+        // Highlighted rows keep one style so that they read as a unit.
+        let secondary = if selected || current { style } else { DIM };
+        line(frame, rows, row as u16, widths.row(cells, style, secondary));
     }
-    if details_height > 0
+    if let Some(details_area) = details_area
         && let Some(item) = app.current()
     {
         details(frame, details_area, &item);
@@ -215,62 +237,94 @@ fn scrolled(offset: usize, cursor: usize, height: usize) -> usize {
     }
 }
 
+/// Wider titles would only push the other columns away from them.
+const TITLE_MAX: usize = 80;
+const AUTHORS_MAX: usize = 30;
+/// Long enough to show most generated keys in full.
+const KEY_FULL: usize = 42;
+const GAP: &str = "  ";
+
 struct Widths {
     key: usize,
     authors: usize,
     title: usize,
+    /// Unused space after the last column.
+    blank: usize,
 }
 
 impl Widths {
+    /// The marker, year and file, including the gaps before the last two.
+    const FIXED: usize = 11 + 2 * GAP.len();
+
     fn new(total: usize, columns: Columns) -> Self {
-        // Reserve the marker, year and file, including their separators.
-        let free = total.saturating_sub(13);
+        let free = total.saturating_sub(Self::FIXED);
+        let shared = free.saturating_sub(2 * GAP.len());
         let key = columns
             .key
             .map(usize::from)
-            .unwrap_or_else(|| (free * 3 / 10).clamp(12, 32));
+            .unwrap_or_else(|| (shared * 3 / 10).clamp(12, 32));
         let authors = columns.authors.map(usize::from).unwrap_or_else(|| {
             if total < 70 {
                 0
             } else {
-                (free / 4).clamp(14, 30)
+                (shared / 4).clamp(14, AUTHORS_MAX)
             }
         });
         // Leave room for the title even if the terminal shrinks. A temporary
         // reduction must never overwrite the user's saved widths.
-        let key = key.min(free.saturating_sub(13));
-        let remaining = free.saturating_sub(key + usize::from(key > 0));
-        let authors = authors.min(remaining.saturating_sub(13));
+        let title_min = 12 + GAP.len();
+        let with_gap = |width: usize| if width > 0 { width + GAP.len() } else { 0 };
+        let key = key.min(free.saturating_sub(title_min));
+        let remaining = free.saturating_sub(with_gap(key));
+        let authors = authors.min(remaining.saturating_sub(title_min));
         let authors = if authors < 4 { 0 } else { authors };
+        let title = remaining.saturating_sub(with_gap(authors));
+        let spare = title.saturating_sub(TITLE_MAX);
+        // The key comes last, so it can grow without moving other columns.
+        let (key, blank) = if columns.key.is_none() {
+            (key + spare, 0)
+        } else {
+            (key, spare)
+        };
         Self {
             key,
             authors,
-            title: remaining.saturating_sub(authors + usize::from(authors > 0)),
+            title: title - spare,
+            blank,
         }
     }
 
-    fn row(
-        &self,
-        mark: &str,
-        title: &str,
-        authors: &str,
-        year: &str,
-        file: &str,
-        key: &str,
-    ) -> String {
-        let mut text = format!("{} {} ", pad(mark, 1), pad(title, self.title));
+    /// The list width that fits every column. More would only add blank space.
+    fn wanted(columns: Columns) -> usize {
+        let with_gap = |width: Option<u16>, auto| match width.map_or(auto, usize::from) {
+            0 => 0,
+            width => width + GAP.len(),
+        };
+        Self::FIXED
+            + TITLE_MAX
+            + with_gap(columns.authors, AUTHORS_MAX)
+            + with_gap(columns.key, KEY_FULL)
+    }
+
+    /// Cells in display order. `secondary` styles the year and everything after it.
+    fn row(&self, cells: [&str; 6], style: Style, secondary: Style) -> Line<'static> {
+        let [mark, title, authors, year, file, key] = cells;
+        let mut main = format!("{} {}{GAP}", pad(mark, 1), pad(title, self.title));
         if self.authors > 0 {
-            text.push_str(&pad(authors, self.authors));
-            text.push(' ');
+            main.push_str(&pad(authors, self.authors));
+            main.push_str(GAP);
         }
-        text.push_str(&pad(year, 4));
-        text.push(' ');
-        text.push_str(&pad(file, 5));
+        let mut rest = format!("{}{GAP}{}", pad(year, 4), pad(file, 5));
         if self.key > 0 {
-            text.push(' ');
-            text.push_str(&pad(key, self.key));
+            rest.push_str(GAP);
+            rest.push_str(&pad(key, self.key));
         }
-        text
+        // The cursor row is highlighted up to the edge.
+        rest.push_str(&" ".repeat(self.blank));
+        Line::from(vec![
+            Span::styled(main, style),
+            Span::styled(rest, secondary),
+        ])
     }
 }
 
@@ -379,12 +433,16 @@ fn empty(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn details(frame: &mut Frame, area: Rect, item: &Item) {
+    // The list may shorten the key, so use all the room between the corners.
+    let key = fit(&item.key, usize::from(area.width).saturating_sub(4));
     let block = Block::bordered()
         .border_style(DIM)
-        .title(format!(" {} ", fit(&item.key, usize::from(area.width) / 2)));
+        .title(format!(" {key} "));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let width = usize::from(inner.width);
+    // A tall panel has room to show long values in full.
+    let value_rows = if inner.height >= 20 { 4 } else { 1 };
 
     let mut lines: Vec<Line> = wrap(item.title(), width)
         .into_iter()
@@ -433,10 +491,14 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
     facts.push(("Files", files.join(", ")));
     facts.push(("Also cited as", item.aliases.join(", ")));
     for (name, value) in facts {
-        if !value.is_empty() {
+        if value.is_empty() {
+            continue;
+        }
+        let values = wrap_rows(&value, width.saturating_sub(14), value_rows);
+        for (row, value) in values.into_iter().enumerate() {
             lines.push(Line::from(vec![
-                Span::styled(pad(name, 14), ACCENT),
-                Span::raw(fit(&value, width.saturating_sub(14))),
+                Span::styled(pad(if row == 0 { name } else { "" }, 14), ACCENT),
+                Span::raw(value),
             ]));
         }
     }
@@ -472,6 +534,19 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
     }
     if !current.is_empty() {
         lines.push(fit(&current, width));
+    }
+    lines
+}
+
+/// [`wrap`], shortening whatever does not fit in `rows` lines.
+fn wrap_rows(text: &str, width: usize, rows: usize) -> Vec<String> {
+    if rows <= 1 {
+        return vec![fit(text, width)];
+    }
+    let mut lines = wrap(text, width);
+    if lines.len() > rows {
+        let rest = lines.split_off(rows - 1).join(" ");
+        lines.push(fit(&rest, width));
     }
     lines
 }

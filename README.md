@@ -92,7 +92,10 @@ destination and press `Enter`. `Enter` opens the file and `y` copies the key.
 The library lists each reference's title, authors, year, file type and citation key.
 Foli remembers the sort order, details panel and column preferences. Use `:width key 24` to
 reserve 24 characters for citation keys or `:width authors hide` to hide authors. Either column
-accepts `auto` to restore automatic sizing. The title fills the remaining space.
+accepts `auto` to restore automatic sizing. The title gets the remaining space, up to 80 characters.
+Details appear beside the list in terminals of at least 200 columns and below it in narrower ones.
+The layout follows the terminal when you resize it. Set widths apply to every terminal size, so
+prefer `auto` if you switch between displays.
 
 When adding or editing a reference, click a label to focus its field or click in the text to place
 the cursor. The mouse wheel moves through fields. Click the current type to cycle through types.

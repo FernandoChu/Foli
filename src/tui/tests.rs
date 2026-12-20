@@ -272,6 +272,104 @@ fn column_choices_survive_restart_and_invalid_input() {
 }
 
 #[test]
+fn wide_terminals_keep_columns_together_and_show_whole_keys() {
+    use ratatui::style::Modifier;
+    let key = "forsbergFiniteAxiomatisationInductiveInductive2012";
+    let item = ONE.replace(r#""key":"one""#, &format!(r#""key":"{key}""#));
+    let mut s = Session::new(&[&item]);
+    s.terminal = Terminal::new(TestBackend::new(200, 24)).unwrap();
+    s.press(KeyCode::Tab);
+    let screen = s.screen();
+    let header = screen.lines().nth(1).unwrap();
+    assert_eq!(header.find("Authors"), Some(84));
+    assert!(screen.lines().nth(2).unwrap().contains(key));
+
+    for command in [":width key 22", ":width key hide"] {
+        s.keys(command);
+        s.press(KeyCode::Enter);
+        let screen = s.screen();
+        let header = screen.lines().nth(1).unwrap();
+        assert_eq!(header.find("Authors"), Some(84), "{command}");
+        let edge = &s.terminal.backend().buffer()[(199, 2)];
+        assert!(edge.modifier.contains(Modifier::REVERSED), "{command}");
+    }
+}
+
+#[test]
+fn details_follow_the_terminal_width() {
+    use ratatui::style::Modifier;
+    let mut s = Session::new(&[ONE, TWO]);
+    s.keys("j");
+    // Where the top left corner of the details goes.
+    for (width, height, corner) in [
+        (272, 30, Some((172, 1))),
+        (200, 30, Some((141, 1))),
+        (200, 10, Some((141, 1))),
+        (199, 30, Some((0, 17))),
+        (80, 24, Some((0, 14))),
+        (80, 12, None),
+        (272, 30, Some((172, 1))),
+    ] {
+        s.terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        s.screen();
+        let buffer = s.terminal.backend().buffer();
+        let found = (0..height)
+            .flat_map(|y| (0..width).map(move |x| (x, y)))
+            .find(|&at| buffer[at].symbol() == "┌");
+        assert_eq!(found, corner, "{width}x{height}");
+        // The cursor stays on its reference and ends with the list.
+        assert_eq!(s.app.cursor, 1);
+        let edge = corner.filter(|at| at.0 > 0).map_or(width, |at| at.0 - 1);
+        assert!(buffer[(0, 3)].modifier.contains(Modifier::REVERSED));
+        assert!(buffer[(edge - 1, 3)].modifier.contains(Modifier::REVERSED));
+        if edge < width {
+            assert!(!buffer[(edge, 3)].modifier.contains(Modifier::REVERSED));
+        }
+    }
+    // Columns that are hidden leave their space to the details.
+    s.keys(":width key hide");
+    s.press(KeyCode::Enter);
+    s.screen();
+    assert_eq!(s.terminal.backend().buffer()[(128, 1)].symbol(), "┌");
+}
+
+#[test]
+fn details_beside_the_list_wrap_long_values() {
+    let people: Vec<String> = (1..=8)
+        .map(|n| format!(r#"{{"family":"Family{n}","given":"Given"}}"#))
+        .collect();
+    let item = format!(
+        r#"{{"type":"book","title":"Alpha","key":"one","contributors":[{}]}}"#,
+        people.join(",")
+    );
+    let key = "forsbergFiniteAxiomatisationInductiveInductive2012";
+    let item = item.replace(r#""key":"one""#, &format!(r#""key":"{key}""#));
+    let mut s = Session::new(&[&item]);
+    assert!(!s.screen().contains("Family8"));
+    s.terminal = Terminal::new(TestBackend::new(200, 40)).unwrap();
+    s.shows("Family8");
+    s.shows(&format!("┌ {key} "));
+}
+
+#[test]
+fn secondary_columns_are_dim_except_in_highlighted_rows() {
+    use ratatui::style::Modifier;
+    let mut s = Session::new(&[ONE, TWO]);
+    let dim = |s: &mut Session, text: &str, row: u16| {
+        let screen = s.screen();
+        let x = screen.lines().nth(row.into()).unwrap().find(text).unwrap();
+        let buffer = s.terminal.backend().buffer();
+        buffer[(x as u16, row)].modifier.contains(Modifier::DIM)
+    };
+    assert!(!dim(&mut s, "2001", 2) && !dim(&mut s, "one", 2));
+    assert!(!dim(&mut s, "Beta", 3));
+    assert!(dim(&mut s, "1999", 3) && dim(&mut s, "two", 3));
+    s.keys("v");
+    s.keys("j");
+    assert!(!dim(&mut s, "2001", 2) && !dim(&mut s, "1999", 3));
+}
+
+#[test]
 fn selections_apply_to_copy_and_export() {
     let mut session = Session::new(&[ONE, TWO]);
     session.keys("vj");
