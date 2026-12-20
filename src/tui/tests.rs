@@ -1028,15 +1028,15 @@ fn organize_a_selection_browse_and_undo_without_changing_hidden_items() {
     s.keys("j");
     s.press(KeyCode::Enter);
     assert_eq!(s.app.query, "collection:\"Thesis\"");
-    s.keys("gg:status read");
+    s.keys("gg:tag done");
     s.press(KeyCode::Enter);
     s.keys("y");
     s.finish_jobs();
-    assert_eq!(s.item("one").organization.reading_status.as_str(), "read");
-    assert_eq!(s.item("two").organization.reading_status.as_str(), "unread");
+    assert_eq!(s.item("one").organization.tags, ["done"]);
+    assert!(s.item("two").organization.tags.is_empty());
     s.keys("uy");
     s.finish_jobs();
-    assert_eq!(s.item("one").organization.reading_status.as_str(), "unread");
+    assert!(s.item("one").organization.tags.is_empty());
 }
 
 #[test]

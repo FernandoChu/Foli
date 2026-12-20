@@ -457,7 +457,6 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
     let org = &item.organization;
     let mut facts = vec![
         ("Names", people.join("; ")),
-        ("Reading", org.reading_status.as_str().to_string()),
         ("Tags", org.tags.join(", ")),
         ("Collections", org.collections.join(", ")),
         (
@@ -566,7 +565,7 @@ fn message_line(frame: &mut Frame, area: Rect, app: &App) {
             (Mode::Command { input }, _) => command_hint(input.text(), width),
             (_, Some(error)) => error.clone(),
             _ => {
-                "Filters: author: title: year: key: tag: collection: is: note: pdf: has:pdf".into()
+                "Filters: author: title: year: key: tag: collection: note: pdf: has:pdf".into()
             }
         };
         return line(frame, area, 0, styled(fit(&hint, width), DIM));
@@ -1251,7 +1250,7 @@ fn help(frame: &mut Frame, area: Rect, app: &App, scroll: &mut usize) {
         ("type:book", "Type of reference"),
         ("doi: arxiv: isbn: pmid:", "Exact identifier"),
         ("has:pdf has:file", "References with files"),
-        ("tag: collection: is:", "Organization and reading status"),
+        ("tag: collection:", "Tags and collections"),
         ("note: pdf:", "Markdown notes or indexed PDF text"),
     ] {
         lines.push(entry(syntax, text));

@@ -183,11 +183,6 @@ impl Filter {
                 };
                 self.full_text(db, Some(column), term, options)?
             }
-            "is" => {
-                let status = crate::model::Reading::parse(&text.to_ascii_lowercase())
-                    .ok_or_else(|| Error::invalid("Use is:unread, is:reading or is:read"))?;
-                self.push("i.reading_status = ?", [status.as_str().to_owned().into()]);
-            }
             "tag" => self.push(
                 "i.id IN (SELECT item_id FROM item_tags WHERE folded=?)",
                 [crate::model::label(text, false)?.to_lowercase().into()],
@@ -345,7 +340,6 @@ fn is_field(word: &str) -> bool {
         "type",
         "has",
         "tag",
-        "is",
         "collection",
         "note",
         "pdf",

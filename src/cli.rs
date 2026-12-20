@@ -62,7 +62,6 @@ Fields:
   contributors     [{role, given, family, particle, suffix}] or [{role, literal}]
                    role is author (default), editor or translator
   tags, collections   lists of names. Also add_tags, remove_tags, add_collections, remove_collections
-  reading_status   unread, reading, read
   notes            private Markdown text
   identifiers      [{scheme, value}] with scheme doi, arxiv, isbn or pmid
   relations        [{type, target}] with type is_preprint_of, is_version_of,
@@ -87,7 +86,7 @@ const SEARCH_HELP: &str = r#"Words match prefixes in titles, names, abstracts, p
 Quoted phrases match whole words. All terms must match. Accents and case are ignored.
 
 Filters: title: author: year:2015 year:1980..1990 key: type: doi: arxiv: isbn: pmid:
-         has:pdf has:file tag: collection: is:unread is:reading is:read note: pdf:
+         has:pdf has:file tag: collection: note: pdf:
 
 Example:
   foli search 'author:knuth year:1980..1990 "computer programming"' --sort year --json"#;
@@ -1027,7 +1026,6 @@ fn describe(item: &Item) -> String {
         ("type", item.item_type.as_str().to_string()),
     ];
     let org = &item.organization;
-    lines.push(("reading_status", org.reading_status.as_str().into()));
     if !org.tags.is_empty() {
         lines.push(("tags", org.tags.join(", ")));
     }

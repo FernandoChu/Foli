@@ -33,7 +33,6 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("uncollect", "PATH", "Remove from a collection"),
     ("tags", "", "Browse tags"),
     ("collections", "", "Browse collections"),
-    ("status", "unread|reading|read", "Set reading status"),
     ("note", "", "Edit Markdown notes"),
     ("bulk", "JSON", "Apply a metadata patch to the selection"),
     ("save-search", "NAME", "Save the current search and sort"),
@@ -997,7 +996,6 @@ impl App {
                 | "untag"
                 | "collect"
                 | "uncollect"
-                | "status"
                 | "bulk"
                 | "save-search"
                 | "load-search"
@@ -1014,7 +1012,7 @@ impl App {
         match name {
             "" => {}
             "collections" | "tags" | "saved" | "note" | "tag" | "untag" | "collect"
-            | "uncollect" | "status" | "bulk" | "save-search" | "load-search" | "delete-search"
+            | "uncollect" | "bulk" | "save-search" | "load-search" | "delete-search"
             | "fuzzy" | "full-text" | "then" | "index-pdf" | "doi" => {
                 if let Err(e) = self.organize(name, rest) {
                     self.error(e.message)

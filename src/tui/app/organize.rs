@@ -153,12 +153,6 @@ impl App {
                     "untag" => patch.tags.remove.push(arg.into()),
                     "collect" => patch.collections.add.push(arg.into()),
                     "uncollect" => patch.collections.remove.push(arg.into()),
-                    "status" => {
-                        patch.reading_status = Some(
-                            crate::model::Reading::parse(arg)
-                                .ok_or_else(|| Error::invalid("Choose unread, reading or read"))?,
-                        )
-                    }
                     "bulk" => patch = Patch::from_json(arg)?,
                     _ => return Err(Error::invalid("Unknown edit")),
                 }

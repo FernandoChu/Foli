@@ -114,7 +114,7 @@ Store each attachment path relative to the configured directory. Moving the dire
 | Attachments | Attachment ID, item ID, original filename, relative path, origin (copied, linked in place or downloaded), media type, version or label, last observed size, modification time and checksum. Allow at most one primary file per item. Record provider and retrieval time for downloads. |
 | Pending work | Job type, target item or export profile, state, attempt count, next attempt and last error. Combine redundant export requests for the same profile. |
 | Import history | Item ID, provider, retrieval time and original response. Record which fields the user has edited. |
-| Organization | Tags and collections with many-to-many membership, optional parent collection, reading status, Markdown notes and saved queries. Parent collections are inferred from slash-separated paths. |
+| Organization | Tags and collections with many-to-many membership, optional parent collection, Markdown notes and saved queries. Parent collections are inferred from slash-separated paths. |
 
 Start with journal articles, conference papers, preprints, books, chapters and theses. Allow missing dates and year-only dates. Keep authors local to a record. Enable SQLite foreign keys on every connection. Use numbered schema migrations and take a verified snapshot before upgrading an existing database.
 
@@ -213,7 +213,7 @@ For a versioned backup, pause changes, take a SQLite snapshot and include config
 
 Use FTS5 for titles, contributors, abstracts and publication names. Use indexed SQL predicates for years, keys, identifiers and attachment presence. Keep the text index updated in the same transaction as metadata edits and provide a rebuild operation. Include tags, collections and notes in metadata searches.
 
-- Match plain text across fields with accent-insensitive search. Support quoted phrases and field filters such as `author:knuth year:1980..1990`, `title:"neural networks"` and `has:pdf`. Combine organization filters such as `tag:thesis is:unread`.
+- Match plain text across fields with accent-insensitive search. Support quoted phrases and field filters such as `author:knuth year:1980..1990`, `title:"neural networks"` and `has:pdf`. Combine organization filters such as `tag:thesis collection:Methods`.
 - Search all contributors and citation key aliases. Sort by title, first author's surname, publication year, primary citation key or date added. Use Unicode-aware natural sorting, a stable tie-breaker and unknown years last.
 - Give the results table most of the screen. Show active sort, selection count, citation key and attachment availability. Remember columns, widths, sort and panel visibility. Allow toggling details and the collection sidebar. Switch to full-width views on narrow terminals.
 
@@ -269,7 +269,7 @@ Use `Esc` to return to the previous view. Bind `y` to copy the primary key immed
 ### Milestone 6 — Refinements
 
 - [x] Add ISBN and PMID lookup, tags, collections, saved searches, bulk editing and optional per-collection export profiles.
-- [x] Add reading status, Markdown notes, optional fuzzy search, secondary sorting and editor integration.
+- [x] Add Markdown notes, optional fuzzy search, secondary sorting and editor integration.
 - [x] Index extracted PDF text separately and make searching it opt-in. Explore DOI extraction from dropped PDFs.
 - [x] Add CSL-JSON, RIS and formatted citations as needed.
 

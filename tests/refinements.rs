@@ -4,7 +4,7 @@ use common::{Sandbox, run, text};
 use serde_json::{Value, json};
 use std::fs;
 
-const A: &str = r##"{"type":"book","key":"a","title":"Algorithms","year":1980,"contributors":[{"family":"Knuth","given":"Donald"}],"tags":["Logic","Topics"],"collections":["Thesis/Part One","Thesis/Part Two"],"notes":"# Private\n\nCafé studies","reading_status":"reading"}"##;
+const A: &str = r##"{"type":"book","key":"a","title":"Algorithms","year":1980,"contributors":[{"family":"Knuth","given":"Donald"}],"tags":["Logic","Topics"],"collections":["Thesis/Part One","Thesis/Part Two"],"notes":"# Private\n\nCafé studies"}"##;
 const B: &str = r#"{"type":"book","key":"b","title":"Diagrams","year":1980,"collections":["Thesis appendix"],"tags":["Logic"]}"#;
 
 #[test]
@@ -12,10 +12,7 @@ fn metadata_and_parent_memberships_are_searchable_and_undo_together() {
     let s = Sandbox::new();
     s.add(A);
     s.add(B);
-    assert_eq!(
-        s.search(&["tag:logic is:reading collection:thesis note:cafe"]),
-        ["a"]
-    );
+    assert_eq!(s.search(&["tag:logic collection:thesis note:cafe"]), ["a"]);
     assert_eq!(s.search(&["collection:\"Thesis/Part Two\""]), ["a"]);
     assert_eq!(s.search(&["topics studies"]), ["a"]);
     assert_eq!(
@@ -23,25 +20,20 @@ fn metadata_and_parent_memberships_are_searchable_and_undo_together() {
         json!({"name":"Thesis","count":1})
     );
     assert_eq!(s.ok(&["tags"], "")["tags"][0]["count"], 2);
-    let patch = r#"{"reading_status":"read","add_tags":["Important","important"],"remove_tags":["LOGIC"],"add_collections":["New work"],"notes":"changed"}"#;
+    let patch = r#"{"add_tags":["Important","important"],"remove_tags":["LOGIC"],"add_collections":["New work"],"notes":"changed"}"#;
     s.ok(&["update", "a", "b", "--stdin", "--dry-run"], patch);
     assert_eq!(s.search(&["tag:logic"]), ["a", "b"]);
     s.ok(&["update", "a", "b", "--stdin"], patch);
     assert_eq!(
-        s.search(&["tag:important is:read collection:\"New work\""]),
+        s.search(&["tag:important collection:\"New work\""]),
         ["a", "b"]
     );
     assert!(s.search(&["tag:logic"]).is_empty());
     s.ok(&["undo"], "");
     assert_eq!(s.search(&["tag:logic note:studies"]), ["a"]);
-    assert_eq!(s.search(&["is:unread"]), ["b"]);
     s.ok(&["check", "--rebuild-index"], "");
     assert_eq!(s.search(&["cafe"]), ["a"]);
-    for bad in [
-        r#"{"collections":["Thesis//Part"]}"#,
-        r#"{"tags":["  "]}"#,
-        r#"{"reading_status":"finished"}"#,
-    ] {
+    for bad in [r#"{"collections":["Thesis//Part"]}"#, r#"{"tags":["  "]}"#] {
         s.run_with(&["update", "a", "--stdin"], bad).expect(2);
     }
 }
@@ -73,8 +65,8 @@ fn saved_searches_re_evaluate_and_preserve_filters_and_order_without_pagination(
     s.add(r#"{"type":"book","title":"Models","key":"c","tags":["Logic"],"year":1980}"#);
     assert_eq!(s.search(&["--saved", "Reading list"]), ["c", "b", "a"]);
     assert_eq!(
-        s.search(&["--saved", "Reading list", "is:unread"]),
-        ["c", "b"]
+        s.search(&["--saved", "Reading list", "title:models"]),
+        ["c"]
     );
     s.ok(&["saved", "--remove", "Reading list", "--dry-run"], "");
     assert_eq!(

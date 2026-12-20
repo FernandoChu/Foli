@@ -230,21 +230,10 @@ pub struct Override {
     pub stale: bool,
 }
 
-text_enum!(
-    #[derive(Default)]
-    Reading {
-        #[default]
-        Unread => "unread",
-        InProgress => "reading",
-        Read => "read",
-    }
-);
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Organization {
     pub tags: Vec<String>,
     pub collections: Vec<String>,
-    pub reading_status: Reading,
     pub notes: String,
 }
 
@@ -307,7 +296,6 @@ impl Organization {
             ..Labels::default()
         }
         .apply(&mut self.collections, true)?;
-        self.reading_status = self.reading_status.max(other.reading_status);
         if !other.notes.is_empty() && self.notes != other.notes {
             if !self.notes.is_empty() {
                 self.notes.push_str("\n\n");
@@ -399,9 +387,6 @@ impl Item {
         patch
             .collections
             .apply(&mut self.organization.collections, true)?;
-        if let Some(status) = patch.reading_status {
-            self.organization.reading_status = status;
-        }
         if let Some(notes) = &patch.notes {
             if notes.contains('\0') {
                 return Err(Error::invalid("Notes cannot contain NUL"));
@@ -498,7 +483,6 @@ impl Item {
 pub struct Patch {
     pub tags: Labels,
     pub collections: Labels,
-    pub reading_status: Option<Reading>,
     pub notes: Option<String>,
     pub item_type: Option<ItemType>,
     pub text: BTreeMap<TextField, Option<String>>,
@@ -525,10 +509,6 @@ impl Patch {
                 "collections" => patch.collections.replace = Some(decode_list(&name, value)?),
                 "add_collections" => patch.collections.add = decode_list(&name, value)?,
                 "remove_collections" => patch.collections.remove = decode_list(&name, value)?,
-                "reading_status" => {
-                    patch.reading_status =
-                        Some(decode::<Option<Reading>>(&name, value)?.unwrap_or_default())
-                }
                 "notes" => {
                     patch.notes = Some(decode::<Option<String>>(&name, value)?.unwrap_or_default())
                 }
@@ -805,6 +785,14 @@ mod tests {
         let mut item = Item::new("id".into(), ItemType::Book, "now".into());
         item.apply(&patch)?;
         Ok(item)
+    }
+
+    #[test]
+    fn undo_records_from_before_the_reading_status_was_removed_still_load() {
+        let old = r#"{"tags":["a"],"collections":[],"reading_status":"read","notes":"n"}"#;
+        let organization: Organization = serde_json::from_str(old).unwrap();
+        assert_eq!(organization.tags, ["a"]);
+        assert_eq!(organization.notes, "n");
     }
 
     #[test]

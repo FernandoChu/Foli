@@ -226,14 +226,12 @@ one of these commands, then press `y` or `Enter` to confirm. Press `u` to review
 | --- | --- |
 | Apply or remove a tag | `:tag analysis`, `:untag analysis` |
 | Add or remove a membership | `:collect Thesis/Methods`, `:uncollect Thesis/Methods` |
-| Change reading status | `:status unread`, `:status reading`, `:status read` |
 | Apply a metadata patch | `:bulk {"year":2024,"publisher":"Example Press"}` |
 | Browse and filter | `c` or `:collections`, `:tags`, `:saved` |
 
 In a browser, press `j` or `k` to move, `Enter` to filter and `Esc` to close. On narrow terminals
-the list takes the full screen. All references start as unread. Tags and collection paths
-match without regard to case. Merging combines memberships and notes and keeps the furthest
-reading status.
+the list takes the full screen. Tags and collection paths match without regard to case. Merging
+combines memberships and notes.
 
 In the CLI, `tags` and `collections` in a JSON patch replace the entire list. Use `add_tags`,
 `remove_tags`, `add_collections` or `remove_collections` to preserve unrelated memberships.
@@ -241,14 +239,14 @@ In the CLI, `tags` and `collections` in a JSON patch replace the entire list. Us
 ```sh
 foli tags --json
 foli collections --json
-printf '%s\n' '{"add_tags":["analysis"],"add_collections":["Thesis/Methods"],"reading_status":"reading"}' |
+printf '%s\n' '{"add_tags":["analysis"],"add_collections":["Thesis/Methods"]}' |
   foli update key1 key2 --stdin --dry-run
 ```
 
 ### Queries and saved searches
 
 Use `/` in the TUI or `foli search` in a shell. Plain words also search tags, collection names
-and Markdown notes. Try `tag:analysis is:unread`, `collection:"My Thesis"`, `note:"proof idea"`
+and Markdown notes. Try `tag:analysis`, `collection:"My Thesis"`, `note:"proof idea"`
 or `year:2015..2025 has:pdf`. Use `:then title` after `:sort year desc` to break ties by
 title, or `:then off` to clear the second sort. Citation keys break any remaining ties.
 
@@ -257,7 +255,7 @@ transposition in unquoted metadata words of 4–48 letters. Phrases, identifier 
 filters, and PDF text retain their usual matching rules.
 
 ```sh
-foli search 'tag:analysis is:reading' --sort year --desc --secondary title --save 'Reading list'
+foli search 'tag:analysis' --sort year --desc --secondary title --save 'Reading list'
 foli saved --json
 foli search --saved 'Reading list' --limit 20
 foli search --saved 'Reading list' 'author:smith'

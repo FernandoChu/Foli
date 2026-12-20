@@ -883,7 +883,6 @@ fn save(connection: &Connection, item: &Item, key: &str) -> Result<()> {
         "created_at",
         "updated_at",
         "deleted_at",
-        "reading_status",
         "notes",
     ];
     let mut values: Vec<SqlValue> = vec![
@@ -896,7 +895,6 @@ fn save(connection: &Connection, item: &Item, key: &str) -> Result<()> {
         item.created_at.clone().into(),
         item.updated_at.clone().into(),
         item.deleted_at.clone().into(),
-        item.organization.reading_status.as_str().to_owned().into(),
         item.organization.notes.clone().into(),
     ];
     for field in TextField::ALL {
@@ -1036,7 +1034,7 @@ fn active_items(connection: &Connection) -> Result<Vec<Item>> {
 pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
     let fields: Vec<&str> = TextField::ALL.iter().map(|field| field.as_str()).collect();
     let sql = format!(
-        "SELECT revision, type, issued, year, extra, created_at, updated_at, deleted_at, reading_status, notes, {}
+        "SELECT revision, type, issued, year, extra, created_at, updated_at, deleted_at, notes, {}
          FROM items WHERE id = ?1",
         fields.join(", ")
     );
@@ -1045,7 +1043,7 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
         .query_row([id], |row| {
             let mut text = BTreeMap::new();
             for (index, field) in TextField::ALL.iter().enumerate() {
-                text.insert(*field, row.get(10 + index)?);
+                text.insert(*field, row.get(9 + index)?);
             }
             let extra: String = row.get(4)?;
             let extra = serde_json::from_str(&extra).map_err(|error| {
@@ -1055,8 +1053,7 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
                 id: id.to_string(),
                 revision: row.get(0)?,
                 organization: crate::model::Organization {
-                    reading_status: row.get(8)?,
-                    notes: row.get(9)?,
+                    notes: row.get(8)?,
                     ..Default::default()
                 },
                 item_type: row.get(1)?,
