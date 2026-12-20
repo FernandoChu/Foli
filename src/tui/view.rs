@@ -660,6 +660,7 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
                         (Action::Files, "Files"),
                         (Action::Open, "Open"),
                         (Action::CopyKey, "Copy"),
+                        (Action::CopyMenu, "Copy as"),
                         (Action::Search, "Search"),
                     ],
                 )

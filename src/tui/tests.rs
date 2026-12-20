@@ -1098,7 +1098,7 @@ fn guide_distinguishes_keys_actions_and_separators_across_modes() {
 #[test]
 fn guide_only_truncates_between_complete_shortcuts() {
     let mut s = Session::new(&[ONE]);
-    let full = " NORMAL  ? Help · q Quit · a Add · i Import · e Edit · f Files · Enter Open · y Copy · / Search";
+    let full = " NORMAL  ? Help · q Quit · a Add · i Import · e Edit · f Files · Enter Open · y Copy · Y Copy as · / Search";
     let width = full.chars().count() as u16;
     for columns in 40..=width {
         s.terminal = Terminal::new(TestBackend::new(columns, 10)).unwrap();
