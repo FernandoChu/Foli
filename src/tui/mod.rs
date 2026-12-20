@@ -130,8 +130,8 @@ fn event_loop(
     let mut checked = Instant::now();
     while !app.quit && signal.load(Ordering::Relaxed) == 0 {
         if redraw {
-            // Leave native terminal selection alone outside the reference editor.
-            let editing = matches!(app.mode, app::Mode::Editor(_));
+            // Leave native terminal selection alone outside the library and the editor.
+            let editing = matches!(app.mode, app::Mode::Normal | app::Mode::Editor(_));
             if editing != capturing {
                 if editing {
                     execute!(stdout(), EnableMouseCapture)?;

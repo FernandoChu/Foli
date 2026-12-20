@@ -115,8 +115,11 @@ prefer `auto` if you switch between displays.
 When adding or editing a reference, click a label to focus its field or click in the text to place
 the cursor. The mouse wheel moves through fields. Click the current type to cycle through types.
 Click **Save** or **Cancel** at the top right, or press `Ctrl-S` or `Esc`. If you cancel with unsaved
-changes, choose **Discard**, **Save** or **Back** beside the prompt. Mouse capture ends when you
-leave the reference editor.
+changes, choose **Discard**, **Save** or **Back** beside the prompt.
+
+In the library, click a reference to move the cursor to it, or use the mouse wheel to move through
+the list. While the library or the editor is open, the terminal's own text selection usually needs
+`Shift` held while dragging. Other screens leave the mouse to the terminal.
 
 In the editor, write names as `Family, Given`, `Family, Given, Jr.` or `{Organization}`, separated by
 `;`. A hint shows how the names are read. Use `:correction KEY` on the original work to

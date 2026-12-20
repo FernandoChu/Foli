@@ -249,6 +249,32 @@ fn searching_sorting_and_moving() {
 }
 
 #[test]
+fn clicking_a_row_moves_the_cursor_to_it() {
+    let mut session = Session::new(&[ONE, TWO]);
+    let screen = session.screen();
+    let row = |title: &str| screen.lines().position(|line| line.contains(title)).unwrap() as u16;
+    let (alpha, beta) = (row("Alpha"), row("Beta"));
+    session.click(5, beta);
+    assert_eq!(session.app.cursor, 1);
+    session.shows("Gödel");
+    // The header, the column titles and the rows below the list leave the cursor alone.
+    session.click(5, 0);
+    session.click(5, alpha - 1);
+    session.click(5, beta + 1);
+    assert_eq!(session.app.cursor, 1);
+    session.click(5, alpha);
+    assert_eq!(session.app.cursor, 0);
+    session.mouse(MouseEventKind::ScrollDown, 5, alpha);
+    assert_eq!(session.app.cursor, 1);
+    session.mouse(MouseEventKind::ScrollUp, 5, alpha);
+    assert_eq!(session.app.cursor, 0);
+    // Clicks reach the list only in normal mode.
+    session.keys("/");
+    session.click(5, beta);
+    assert_eq!(session.app.cursor, 0);
+}
+
+#[test]
 fn column_choices_survive_restart_and_invalid_input() {
     let mut session = Session::new(&[ONE]);
     for command in [":width key 22", ":width authors hide", ":sort year desc"] {

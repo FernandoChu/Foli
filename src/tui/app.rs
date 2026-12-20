@@ -7,7 +7,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::{Position, Rect};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -29,6 +32,9 @@ pub(super) mod review;
 use review::Review;
 
 /// Commands for `:`, with their arguments and a description.
+/// Rows per wheel step, as terminals send for the wheel without mouse capture.
+const WHEEL: usize = 3;
+
 pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("tag", "NAME", "Add a tag to the selection"),
     ("untag", "NAME", "Remove a tag from the selection"),
@@ -252,6 +258,8 @@ pub struct App {
     /// First visible row and number of rows, maintained while drawing.
     pub offset: usize,
     pub page: usize,
+    /// Where the visible rows were last drawn, for mouse hit testing.
+    pub rows: Rect,
     selected: BTreeSet<String>,
     /// Where a range selection started.
     anchor: Option<String>,
@@ -296,6 +304,7 @@ impl App {
             cursor: 0,
             offset: 0,
             page: 10,
+            rows: Rect::default(),
             selected: BTreeSet::new(),
             anchor: None,
             pressed: Vec::new(),
@@ -689,14 +698,38 @@ impl App {
     pub fn handle(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
-            Event::Mouse(mouse) => {
-                if let Mode::Editor(editor) = &mut self.mode
-                    && let Some(code) = editor.mouse(mouse)
-                {
-                    self.key(KeyEvent::new(code, KeyModifiers::NONE));
+            Event::Mouse(mouse) => match &mut self.mode {
+                Mode::Editor(editor) => {
+                    if let Some(code) = editor.mouse(mouse) {
+                        self.key(KeyEvent::new(code, KeyModifiers::NONE));
+                    }
+                }
+                Mode::Normal => self.list_mouse(mouse),
+                _ => {}
+            },
+            Event::Paste(text) => self.paste(&text),
+            _ => {}
+        }
+    }
+
+    /// A click moves the cursor to a row; the wheel moves it like the arrow keys.
+    fn list_mouse(&mut self, mouse: MouseEvent) {
+        let last = self.ids.len().saturating_sub(1);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let pos = Position::new(mouse.column, mouse.row);
+                if !self.rows.contains(pos) {
+                    return;
+                }
+                let index = self.offset + usize::from(pos.y - self.rows.y);
+                if index < self.ids.len() {
+                    self.pressed.clear();
+                    self.status = None;
+                    self.cursor = index;
                 }
             }
-            Event::Paste(text) => self.paste(&text),
+            MouseEventKind::ScrollDown => self.cursor = (self.cursor + WHEEL).min(last),
+            MouseEventKind::ScrollUp => self.cursor = self.cursor.saturating_sub(WHEEL),
             _ => {}
         }
     }

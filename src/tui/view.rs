@@ -33,6 +33,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         if let Mode::Editor(editor) = &mut app.mode {
             editor.layout = EditorLayout::default();
         }
+        app.rows = Rect::default();
         let text = fit("Foli needs at least 40x10", area.width.into());
         frame.render_widget(Paragraph::new(text), area);
         return;
@@ -194,6 +195,7 @@ fn library(p: &Palette, frame: &mut Frame, area: Rect, app: &mut App) {
     }
     line(frame, columns, 0, widths.row(titles, headings, p.heading));
 
+    app.rows = rows;
     let height = usize::from(rows.height);
     app.page = height.saturating_sub(1).max(1);
     app.offset = scrolled(app.offset, app.cursor, height);
