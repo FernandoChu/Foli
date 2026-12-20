@@ -50,11 +50,19 @@ pub struct Watch<'a> {
     pub poll: Duration,
 }
 
+pub fn doi_page(doi: &str) -> Url {
+    address("https://doi.org/", doi)
+}
+
+pub fn arxiv_page(id: &str) -> Url {
+    address("https://arxiv.org/abs/", &arxiv_path(id))
+}
+
 pub fn page(request: &Request<'_>, source: Source) -> Result<Url, String> {
     match source {
         Source::Publisher => match (request.arxiv, request.doi) {
-            (Some(id), _) => Ok(address("https://arxiv.org/abs/", &arxiv_path(id))),
-            (None, Some(doi)) => Ok(address("https://doi.org/", doi)),
+            (Some(id), _) => Ok(arxiv_page(id)),
+            (None, Some(doi)) => Ok(doi_page(doi)),
             (None, None) => Err("there is no DOI or arXiv ID".into()),
         },
         Source::Scihub | Source::Extension => {

@@ -489,6 +489,8 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
         })
         .collect();
     facts.push(("Files", files.join(", ")));
+    let url = item.text(TextField::Url).unwrap_or_default();
+    facts.push(("URL", url.to_owned()));
     facts.push(("Also cited as", item.aliases.join(", ")));
     for (name, value) in facts {
         if value.is_empty() {
@@ -565,9 +567,7 @@ fn message_line(frame: &mut Frame, area: Rect, app: &App) {
         let hint = match (&app.mode, &app.query_error) {
             (Mode::Command { input }, _) => command_hint(input.text(), width),
             (_, Some(error)) => error.clone(),
-            _ => {
-                "Filters: author: title: year: key: tag: collection: note: pdf: has:pdf".into()
-            }
+            _ => "Filters: author: title: year: key: tag: collection: note: pdf: has:pdf".into(),
         };
         return line(frame, area, 0, styled(fit(&hint, width), DIM));
     }
@@ -637,7 +637,8 @@ fn shortcut_line(
 
 fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
     let width = usize::from(area.width);
-    const CONFIRM: &[(&str, &str)] = &[("y/Enter", "Confirm"), ("j/k", "Scroll"), ("Esc", "Cancel")];
+    const CONFIRM: &[(&str, &str)] =
+        &[("y/Enter", "Confirm"), ("j/k", "Scroll"), ("Esc", "Cancel")];
     let (name, hints): (&str, &[(&str, &str)]) = match &app.mode {
         Mode::Search { input: field, .. } => return prompt(frame, area, "/", field),
         Mode::Command { input: field } => return prompt(frame, area, ":", field),
@@ -1093,7 +1094,8 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
     // Names tell the files apart. Widen the window for them and wrap what is still too long.
     let longest = attachments.iter().map(|file| columns(&file.path)).max();
     let most = area.width.saturating_sub(4).max(76);
-    let outer = u16::try_from(longest.unwrap_or(0) + number + 2).map_or(most, |w| w.clamp(76, most));
+    let outer =
+        u16::try_from(longest.unwrap_or(0) + number + 2).map_or(most, |w| w.clamp(76, most));
     let width = usize::from(outer.min(area.width)).saturating_sub(2);
 
     let mut entries: Vec<Vec<Line>> = Vec::new();

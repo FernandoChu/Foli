@@ -104,6 +104,7 @@ const MODES: &[Group] = &[
                     Key(Action::Reverse),
                     Key(Action::Collections),
                     Key(Action::Details),
+                    Key(Action::OpenUrl),
                     Key(Action::ToggleTrash),
                 ],
             ),

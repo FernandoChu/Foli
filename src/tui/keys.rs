@@ -57,6 +57,7 @@ actions! {
     Attach "attach" ["F"] "Attach a file";
     Files "files" ["f"] "List, open and manage files";
     Open "open" ["enter"] "Open the primary file";
+    OpenUrl "open_url" ["o"] "Open the URL, DOI or arXiv page";
     CopyKey "copy_key" ["y"] "Copy the citation key";
     CopyMenu "copy_menu" ["Y"] "Copy a citation, entry, DOI, URL or path";
     Export "export" ["x"] "Preview and export the bibliography";

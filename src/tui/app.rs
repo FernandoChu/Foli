@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use super::editor::{Editor, FieldId, Prompt};
 use super::help::Help;
@@ -19,8 +20,8 @@ use crate::attachments::{FileStatus, Proposal};
 use crate::config::{Config, Format, Paths};
 use crate::error::{Error, Result};
 use crate::library::Library;
-use crate::model::{Item, Origin, Scheme, TextField, bare_doi};
-use crate::pdf::browser::Source as BrowserSource;
+use crate::model::{Item, Origin, Scheme, TextField, bare_arxiv, bare_doi};
+use crate::pdf::browser::{Source as BrowserSource, arxiv_page, doi_page};
 use crate::search::{Options, Sort};
 
 pub(super) mod organize;
@@ -86,7 +87,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("files", "", "List and manage files"),
     ("help", "[TEXT]", "Show or search this help"),
-    ("open", "[NUMBER]", "Open a file"),
+    ("open", "[NUMBER|url]", "Open a file or the web page"),
     ("quit", "", "Quit"),
     ("refresh", "", "Reload the library"),
     ("search", "[QUERY]", "Search"),
@@ -877,6 +878,7 @@ impl App {
                 }
             }
             Action::Open => self.open_file(None),
+            Action::OpenUrl => self.open_url(),
             Action::CopyKey => self.copy("key"),
             Action::CopyMenu => {
                 if self.require_current().is_some() {
@@ -1087,6 +1089,7 @@ impl App {
             "edit" => self.run(Action::Edit),
             "attach" => self.open_attach(rest),
             "files" => self.run(Action::Files),
+            "open" if rest == "url" => self.run(Action::OpenUrl),
             "open" => self.open_file((!rest.is_empty()).then_some(rest)),
             "details" => self.run(Action::Details),
             "help" => self.mode = Mode::Help(Help::new(rest)),
@@ -1549,6 +1552,16 @@ impl App {
         }
     }
 
+    fn open_url(&mut self) {
+        let Some(item) = self.require_current() else {
+            return;
+        };
+        match web_page(&item) {
+            Some(url) => self.jobs.start(Job::OpenUrl(url)),
+            None => self.info("No web address, DOI or arXiv ID to open"),
+        }
+    }
+
     fn files_key(&mut self, mut files: Box<Files>, key: KeyEvent) {
         let file = files.item.attachments.get(files.cursor);
         if let Some((change, _)) = files.confirm.take() {
@@ -1743,6 +1756,20 @@ impl App {
         }
         self.mode = Mode::Export(export);
     }
+}
+
+/// The URL of the reference, or else the page of its DOI or arXiv ID. The URL may come from an
+/// imported file, so other schemes, such as `file:`, are not opened.
+fn web_page(item: &Item) -> Option<Url> {
+    let id = |scheme| {
+        let id = item.identifiers.iter().find(|id| id.scheme == scheme);
+        id.map(|id| id.value.as_str())
+    };
+    item.text(TextField::Url)
+        .and_then(|url| Url::parse(url).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .or_else(|| id(Scheme::Doi).map(|doi| doi_page(bare_doi(doi))))
+        .or_else(|| id(Scheme::Arxiv).map(|id| arxiv_page(bare_arxiv(id))))
 }
 
 /// The answer to a yes or no question.

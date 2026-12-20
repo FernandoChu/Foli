@@ -80,6 +80,7 @@ type to search all pages, for example `/pdf`. One letter shows what that key doe
 | `f` / `F` | List, open and manage files / attach a file |
 | `f` then `b` | Download the PDF with the Foli browser extension |
 | `Enter` | Open the primary file |
+| `o` | Open the URL in your browser, or the DOI or arXiv page if there is none |
 | `y` / `Y` | Copy the citation key / choose what to copy |
 | `x` | Preview the bibliography entry, then copy it or write it to a file |
 | `v` / `Space` | Select a range / select one reference. `y`, `Y` and `x` use the selection |
@@ -603,7 +604,7 @@ If you already have a `[clipboard]` section, add `command` there.
 [viewers]
 pdf = "zathura"
 default = ["xdg-open", "{path}"]
-browser = "firefox"                         # web pages for download --browser
+browser = "firefox"                         # web pages
 
 [clipboard]
 command = ["xclip", "-selection", "clipboard"]
@@ -612,7 +613,7 @@ command = ["xclip", "-selection", "clipboard"]
 Change keys in `~/.config/foli/keybindings.toml`. A listed action gets exactly the given keys, and an
 empty list disables it. Press `?` to see every action. The names are `down`, `up`, `page_down`,
 `page_up`, `first`, `last`, `search`, `sort`, `reverse`, `details`, `add`, `import`, `collections`, `note`, `fetch`, `edit`, `attach`, `files`,
-`open`, `copy_key`, `copy_menu`, `export`, `visual`, `toggle`, `trash`, `purge`, `toggle_trash`, `undo`,
+`open`, `open_url`, `copy_key`, `copy_menu`, `export`, `visual`, `toggle`, `trash`, `purge`, `toggle_trash`, `undo`,
 `clear`, `refresh`, `command`, `help`
 and `quit`. Keys inside the editor and dialogs are fixed.
 

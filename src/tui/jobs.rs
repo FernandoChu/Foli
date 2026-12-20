@@ -53,6 +53,7 @@ pub enum Job {
         change: FileChange,
     },
     Open(PathBuf),
+    OpenUrl(url::Url),
     Copy {
         text: String,
         what: String,
@@ -322,6 +323,9 @@ fn run(job: Job, paths: Paths, config: Config) -> Done {
         Job::Open(path) => Done::Finished(
             launch::open_file(&config, &paths, &path)
                 .map(|()| format!("Opened {}", path.display())),
+        ),
+        Job::OpenUrl(url) => Done::Finished(
+            launch::open_url(&config, &paths, url.as_str()).map(|()| format!("Opened {url}")),
         ),
         Job::Copy { text, what } => {
             Done::Finished(launch::copy(&config, &paths, &text).map(|()| format!("Copied {what}")))

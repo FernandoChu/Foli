@@ -47,6 +47,11 @@ impl Session {
         config
             .viewers
             .insert("default".into(), CommandLine::Words(view));
+        let (mut browse, browsed) = script("browse", "printf '%s' \"$2\" > \"$1\"\n");
+        browse.push(browsed.to_str().unwrap().to_string());
+        config
+            .viewers
+            .insert("browser".into(), CommandLine::Words(browse));
 
         let mut library = Library::open(paths.clone(), config.clone(), true).unwrap();
         for item in items {
@@ -689,6 +694,56 @@ fn files_can_be_deleted_with_their_attachment() {
     s.keys("Dy");
     s.finish_jobs();
     assert!(!own.exists() && s.item("one").attachments.is_empty());
+}
+
+#[test]
+fn web_pages_open_with_o() {
+    let mut s = Session::new(&[]);
+    for (key, fields, page) in [
+        (
+            "address",
+            r#""url":"https://example.org/a b?c=1","identifiers":[{"scheme":"doi","value":"10.1000/x"}]"#,
+            "https://example.org/a%20b?c=1",
+        ),
+        (
+            "doi",
+            r#""identifiers":[{"scheme":"arxiv","value":"1706.03762"},{"scheme":"doi","value":"10.1000/a#b"}]"#,
+            "https://doi.org/10.1000/a%23b",
+        ),
+        (
+            "arxiv",
+            r#""identifiers":[{"scheme":"arxiv","value":"2407.09146v2"}]"#,
+            "https://arxiv.org/abs/2407.09146v2",
+        ),
+        // Only web addresses are opened.
+        (
+            "local",
+            r#""url":"file:///etc/passwd","identifiers":[{"scheme":"doi","value":"10.1000/y"}]"#,
+            "https://doi.org/10.1000/y",
+        ),
+        ("nothing", r#""url":"file:///etc/passwd""#, ""),
+    ] {
+        let item = format!(r#"{{"key":"{key}","title":"T","type":"book",{fields}}}"#);
+        let mut other = s.other();
+        other.add(&Patch::from_json(&item).unwrap(), false).unwrap();
+        drop(other);
+        s.keys(&format!("r:search key:{key}"));
+        s.press(KeyCode::Enter);
+        if key == "address" {
+            s.shows("URL           https://example.org/a b?c=1");
+        }
+        for keys in ["o", ":open url"] {
+            s.keys(keys);
+            if keys != "o" {
+                s.press(KeyCode::Enter);
+            }
+            s.finish_jobs();
+            let opened = fs::read_to_string(s.path("browse.out")).unwrap_or_default();
+            assert_eq!(opened, page, "{key} with {keys}");
+            let _ = fs::remove_file(s.path("browse.out"));
+        }
+    }
+    s.shows("No web address, DOI or arXiv ID to open");
 }
 
 #[test]
