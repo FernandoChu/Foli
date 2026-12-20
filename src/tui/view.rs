@@ -20,6 +20,9 @@ use crate::config::Format;
 use crate::model::{Item, TextField};
 
 const ACCENT: Style = Style::new().fg(Color::Cyan);
+const KEY: Style = ACCENT.add_modifier(Modifier::BOLD);
+const ACTION: Style = Style::new().fg(Color::Gray);
+const SEPARATOR: Style = ACTION.add_modifier(Modifier::DIM);
 const DIM: Style = Style::new().add_modifier(Modifier::DIM);
 const BOLD: Style = Style::new().add_modifier(Modifier::BOLD);
 const ERROR: Style = Style::new().fg(Color::Red).add_modifier(Modifier::BOLD);
@@ -339,34 +342,41 @@ fn header_line(app: &App, width: usize) -> Line<'static> {
 }
 
 fn empty(frame: &mut Frame, area: Rect, app: &App) {
-    let width = area.width.into();
-    let lines = if app.trash && app.query.is_empty() {
-        vec![
-            "Trash is empty.".into(),
-            format!(
-                "Press {} to return to the library.",
-                app.keys.key(Action::ToggleTrash)
-            ),
-        ]
+    let (message, hints): (&str, &[(Action, &str)]) = if app.trash && app.query.is_empty() {
+        (
+            "Trash is empty.",
+            &[(Action::ToggleTrash, "to return to the library.")],
+        )
     } else if app.query.is_empty() {
-        vec![
-            "Your library is empty.".to_string(),
-            format!("Press {} to add a reference.", app.keys.key(Action::Add)),
-            format!("Press {} for help.", app.keys.key(Action::Help)),
-        ]
+        (
+            "Your library is empty.",
+            &[
+                (Action::Add, "to add a reference."),
+                (Action::Help, "for help."),
+            ],
+        )
     } else {
-        vec![
-            "No matching references.".to_string(),
-            format!("Press {} to clear the search.", app.keys.key(Action::Clear)),
-        ]
+        (
+            "No matching references.",
+            &[(Action::Clear, "to clear the search.")],
+        )
     };
-    for (row, text) in lines.iter().enumerate() {
-        line(
-            frame,
-            area,
-            row as u16 + 1,
-            fit(&format!("  {text}"), width),
-        );
+    line(frame, area, 1, format!("  {message}"));
+    let mut row = 2;
+    for &(action, text) in hints {
+        let key = app.keys.key(action);
+        if key.is_empty() {
+            continue;
+        }
+        let hint = Line::from(vec![
+            Span::raw("  Press "),
+            Span::styled(crate::text::printable(&key), KEY),
+            Span::raw(format!(" {text}")),
+        ]);
+        if hint.width() <= usize::from(area.width) {
+            line(frame, area, row, hint);
+            row += 1;
+        }
     }
 }
 
@@ -499,128 +509,208 @@ fn command_hint(text: &str, width: usize) -> String {
     }
 }
 
+/// Render whole shortcuts in priority order. An empty key marks a plain status message.
+fn shortcut_line(
+    name: &str,
+    width: usize,
+    hints: impl IntoIterator<Item = (impl AsRef<str>, &'static str)>,
+) -> Line<'static> {
+    let mut result = Line::from(vec![
+        Span::styled(format!(" {name} "), REVERSED),
+        Span::raw(" "),
+    ]);
+    let mut remaining = width.saturating_sub(result.width());
+    let mut hints = hints.into_iter().peekable();
+    let mut first = true;
+    while let Some((key, action)) = hints.next() {
+        let key = Span::styled(crate::text::printable(key.as_ref()), KEY);
+        let label = Span::styled(action, ACTION);
+        let separator = Span::styled(if first { "" } else { " · " }, SEPARATOR);
+        let used =
+            separator.width() + key.width() + usize::from(!key.content.is_empty()) + label.width();
+        // Reserve room for the ellipsis unless this is the last hint.
+        let tail = if hints.peek().is_some() { 2 } else { 0 };
+        if used + tail > remaining {
+            result.push_span(Span::styled(if first { "…" } else { " …" }, SEPARATOR));
+            break;
+        }
+        if !first {
+            result.push_span(separator);
+        }
+        if !key.content.is_empty() {
+            result.push_span(key);
+            result.push_span(" ");
+        }
+        result.push_span(label);
+        remaining -= used;
+        first = false;
+    }
+    result
+}
+
 fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
-    let (name, hints): (&str, String) = match &app.mode {
+    let width = usize::from(area.width);
+    const CONFIRM: &[(&str, &str)] = &[("y", "Confirm"), ("j/k", "Scroll"), ("Esc", "Cancel")];
+    let (name, hints): (&str, &[(&str, &str)]) = match &app.mode {
         Mode::Search { input: field, .. } => return prompt(frame, area, "/", field),
         Mode::Command { input: field } => return prompt(frame, area, ":", field),
-        Mode::Browse(_) => ("BROWSE", "j/k move  Enter filter  Esc close".into()),
-        Mode::Normal if app.trash => (
-            "TRASH",
-            format!(
-                "{} restore  {} library  {} undo  {} help",
-                app.keys.key(Action::Trash),
-                app.keys.key(Action::ToggleTrash),
-                app.keys.key(Action::Undo),
-                app.keys.key(Action::Help)
-            ),
+        Mode::Browse(_) => (
+            "BROWSE",
+            &[("j/k", "Move"), ("Enter", "Filter"), ("Esc", "Close")],
         ),
         Mode::Normal => {
-            let mut hints = String::new();
-            if app.pending_keys() {
-                hints.push_str("waiting for the next key");
+            let (name, actions): (&str, &[(Action, &str)]) = if app.trash {
+                (
+                    "TRASH",
+                    &[
+                        (Action::Trash, "Restore"),
+                        (Action::ToggleTrash, "Library"),
+                        (Action::Undo, "Undo"),
+                        (Action::Help, "Help"),
+                    ],
+                )
             } else {
-                // Most important first; what does not fit is in the help.
-                for (action, text) in [
-                    (Action::Help, "help"),
-                    (Action::Quit, "quit"),
-                    (Action::Add, "add"),
-                    (Action::Import, "import"),
-                    (Action::Edit, "edit"),
-                    (Action::Attach, "attach"),
-                    (Action::Open, "open"),
-                    (Action::CopyKey, "copy"),
-                    (Action::Search, "search"),
-                    (Action::Export, "export"),
-                ] {
-                    let hint = format!("{} {text}  ", app.keys.key(action));
-                    if hints.len() + hint.len() <= usize::from(area.width).saturating_sub(7) {
-                        hints.push_str(&hint);
-                    }
-                }
+                (
+                    if app.visual() { "VISUAL" } else { "NORMAL" },
+                    &[
+                        (Action::Help, "Help"),
+                        (Action::Quit, "Quit"),
+                        (Action::Add, "Add"),
+                        (Action::Import, "Import"),
+                        (Action::Edit, "Edit"),
+                        (Action::Attach, "Attach"),
+                        (Action::Open, "Open"),
+                        (Action::CopyKey, "Copy"),
+                        (Action::Search, "Search"),
+                        (Action::Export, "Export"),
+                    ],
+                )
+            };
+            if !app.pending_keys() {
+                let bindings = actions.iter().filter_map(|&(action, label)| {
+                    let key = app.keys.key(action);
+                    (!key.is_empty()).then_some((key, label))
+                });
+                return line(frame, area, 0, shortcut_line(name, width, bindings));
             }
-            let hints = hints.trim_end().to_string();
-            (if app.visual() { "VISUAL" } else { "NORMAL" }, hints)
+            (name, &[("", "Waiting for the next key")])
         }
         Mode::Review(screen) => match screen.as_ref() {
-            Review::Report { confirm, .. } => {
-                if confirm.is_some() {
-                    ("REVIEW", "y confirm  j/k scroll  Esc cancel".into())
-                } else {
-                    ("REPORT", "j/k scroll  Esc close".into())
-                }
+            Review::Report { confirm: None, .. } => {
+                ("REPORT", &[("j/k", "Scroll"), ("Esc", "Close")])
             }
-            Review::Waiting { writing, .. } => (
-                "BUSY",
-                if *writing {
-                    "Saving…"
-                } else {
-                    "Working…  Esc back"
-                }
-                .into(),
-            ),
-            Review::Note { .. } => ("NOTES", "Ctrl-S save  Esc cancel".into()),
+            Review::Report { .. } => ("REVIEW", CONFIRM),
+            Review::Regenerate { .. } => ("RENAME", CONFIRM),
+            Review::Waiting { writing: true, .. } => ("BUSY", &[("", "Saving…")]),
+            Review::Waiting { .. } => ("BUSY", &[("", "Working…"), ("Esc", "Back")]),
+            Review::Note { .. } => ("NOTES", &[("Ctrl-S", "Save"), ("Esc", "Cancel")]),
             Review::Input(_) => (
                 "IMPORT",
-                "Enter review  Alt-Enter new line  Esc cancel".into(),
+                &[
+                    ("Enter", "Review"),
+                    ("Alt-Enter", "New line"),
+                    ("Esc", "Cancel"),
+                ],
             ),
             Review::Batch(_) => (
                 "REVIEW",
-                "Ctrl-S save  Space select  e edit  r retry  j/k move  Esc cancel".into(),
+                &[
+                    ("Ctrl-S", "Save"),
+                    ("Space", "Select"),
+                    ("e", "Edit"),
+                    ("r", "Retry"),
+                    ("j/k", "Move"),
+                    ("Esc", "Cancel"),
+                ],
             ),
             Review::Metadata { .. } => (
                 "REFRESH",
-                "Ctrl-S apply changes  j/k scroll  Esc cancel".into(),
+                &[
+                    ("Ctrl-S", "Apply changes"),
+                    ("j/k", "Scroll"),
+                    ("Esc", "Cancel"),
+                ],
             ),
             Review::Formula { .. } => (
                 "FORMULA",
-                "Ctrl-S save  PgUp/PgDn scroll  Esc cancel".into(),
+                &[
+                    ("Ctrl-S", "Save"),
+                    ("PgUp/PgDn", "Scroll"),
+                    ("Esc", "Cancel"),
+                ],
             ),
-            Review::Regenerate { .. } => ("RENAME", "y confirm  j/k scroll  Esc cancel".into()),
         },
-        Mode::Help { .. } => ("HELP", "j/k scroll  Esc close".into()),
-        Mode::Copy => ("COPY", "Choose what to copy  Esc cancel".into()),
+        Mode::Help { .. } => ("HELP", &[("j/k", "Scroll"), ("Esc", "Close")]),
+        Mode::Copy => ("COPY", &[("", "Choose what to copy"), ("Esc", "Cancel")]),
         Mode::Editor(editor) => (
             "INSERT",
             match editor.prompt {
-                _ if editor.saving => "Saving...".into(),
-                Some(Prompt::Overrides) => {
-                    "k keep LaTeX  d discard stale overrides  Esc edit".into()
+                _ if editor.saving => &[("", "Saving…")],
+                Some(Prompt::Overrides) => &[
+                    ("k", "Keep LaTeX"),
+                    ("d", "Discard stale overrides"),
+                    ("Esc", "Edit"),
+                ],
+                Some(Prompt::Discard) => {
+                    &[("y", "Discard"), ("s", "Save"), ("Esc", "Keep editing")]
                 }
-                Some(Prompt::Discard) => "y discard  s save  Esc keep editing".into(),
-                Some(Prompt::Conflict) => {
-                    "r combine with my changes  l drop mine  Esc keep editing".into()
-                }
-                None => "Tab next  Shift-Tab previous  Ctrl-S save  Esc cancel".into(),
+                Some(Prompt::Conflict) => &[
+                    ("r", "Combine with my changes"),
+                    ("l", "Drop mine"),
+                    ("Esc", "Keep editing"),
+                ],
+                None => &[
+                    ("Tab", "Next"),
+                    ("Shift-Tab", "Previous"),
+                    ("Ctrl-S", "Save"),
+                    ("Esc", "Cancel"),
+                ],
             },
         ),
         Mode::Attach(_) => (
             "INSERT",
-            "Tab complete/next  Enter confirm  Esc cancel".into(),
+            &[
+                ("Tab", "Complete/next"),
+                ("Enter", "Confirm"),
+                ("Esc", "Cancel"),
+            ],
         ),
-        Mode::Files(files) => (
+        Mode::Files(files) if files.confirm.is_some() => {
+            ("FILES", &[("y", "Yes"), ("Any other key", "No")])
+        }
+        Mode::Files(_) => (
             "FILES",
-            if files.confirm.is_some() {
-                "y yes  any other key no".into()
-            } else {
-                "Enter open  p primary  l relink  r rename  d detach  a add  Esc".into()
-            },
+            &[
+                ("Enter", "Open"),
+                ("p", "Primary"),
+                ("l", "Relink"),
+                ("r", "Rename"),
+                ("d", "Detach"),
+                ("a", "Add"),
+                ("Esc", "Close"),
+            ],
         ),
-        Mode::Export(export) => (
+        Mode::Export(export) if export.save.is_some() => {
+            ("EXPORT", &[("Enter", "Write"), ("Esc", "Back")])
+        }
+        Mode::Export(_) => (
             "EXPORT",
-            if export.save.is_some() {
-                "Enter write  Esc back".into()
-            } else {
-                "b format  a all/selection  y copy  w write  j/k scroll  Esc".into()
-            },
+            &[
+                ("b", "Format"),
+                ("a", "All/selection"),
+                ("y", "Copy"),
+                ("w", "Write"),
+                ("j/k", "Scroll"),
+                ("Esc", "Close"),
+            ],
         ),
     };
-    let width = usize::from(area.width).saturating_sub(name.len() + 3);
-    let content = Line::from(vec![
-        Span::styled(format!(" {name} "), REVERSED),
-        Span::raw(" "),
-        Span::styled(fit(&hints, width), DIM),
-    ]);
-    line(frame, area, 0, content);
+    line(
+        frame,
+        area,
+        0,
+        shortcut_line(name, width, hints.iter().copied()),
+    );
 }
 
 fn prompt(frame: &mut Frame, area: Rect, sign: &'static str, field: &Input) {
@@ -816,8 +906,8 @@ fn copy_menu(frame: &mut Frame, area: Rect, citation: &str) {
             help.to_string()
         };
         let text = Line::from(vec![
-            Span::styled(format!(" {letter} "), ACCENT),
-            Span::raw(fit(&help, width.saturating_sub(3))),
+            Span::styled(format!(" {letter} "), KEY),
+            Span::styled(fit(&help, width.saturating_sub(3)), ACTION),
         ]);
         line(frame, inner, row as u16, text);
     }
@@ -999,8 +1089,10 @@ fn help(frame: &mut Frame, area: Rect, app: &App, scroll: &mut usize) {
     let width = usize::from(area.width);
     let heading = |text: &str| styled(format!(" {text}"), ACCENT.add_modifier(Modifier::BOLD));
     let entry = |keys: &str, text: &str| {
-        let keys = pad(keys, 20);
-        Line::from(fit(&format!("  {keys} {text}"), width))
+        Line::from(vec![
+            Span::styled(format!("  {} ", pad(keys, 20)), KEY),
+            Span::styled(fit(text, width.saturating_sub(23)), ACTION),
+        ])
     };
     let mut lines = vec![heading("Library")];
     for action in Action::ALL {
@@ -1011,12 +1103,12 @@ fn help(frame: &mut Frame, area: Rect, app: &App, scroll: &mut usize) {
     lines.push(Line::default());
     lines.push(heading("Editor"));
     for (keys, text) in [
-        ("tab, down, enter", "Next field"),
-        ("shift-tab, up", "Previous field"),
-        ("ctrl-s, f2", "Save"),
-        ("esc", "Cancel; asks first when there are changes"),
-        ("ctrl-u, ctrl-k", "Delete to the start or end of the line"),
-        ("ctrl-w", "Delete a word"),
+        ("Tab, Down, Enter", "Next field"),
+        ("Shift-Tab, Up", "Previous field"),
+        ("Ctrl-S, F2", "Save"),
+        ("Esc", "Cancel; asks first when there are changes"),
+        ("Ctrl-U, Ctrl-K", "Delete to the start or end of the line"),
+        ("Ctrl-W", "Delete a word"),
     ] {
         lines.push(entry(keys, text));
     }
@@ -1025,7 +1117,7 @@ fn help(frame: &mut Frame, area: Rect, app: &App, scroll: &mut usize) {
     for (name, arguments, text) in super::app::COMMANDS {
         let command = format!(":{name} {arguments}");
         if command.len() > 20 {
-            lines.push(Line::from(fit(&format!("  {command}"), width)));
+            lines.push(styled(fit(&format!("  {command}"), width), KEY));
             lines.push(entry("", text));
         } else {
             lines.push(entry(&command, text));

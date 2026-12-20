@@ -60,7 +60,8 @@ foli
 ## Interactive interface
 
 Run `foli` in a terminal of at least 40×10 characters. A size of 80×24 or more is comfortable. The bottom line
-shows the main keys and `?` lists all of them.
+shows shortcuts for the current screen. Each bold cyan key precedes its action. A trailing `…`
+means more shortcuts are available. Press `?` in the library for the full list.
 
 | Key | Action |
 | --- | --- |

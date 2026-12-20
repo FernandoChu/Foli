@@ -171,26 +171,26 @@ impl KeyMap {
         }
     }
 
-    /// The keys of an action for display, such as `j, down`.
-    pub fn keys(&self, action: Action) -> String {
-        let keys: Vec<String> = self
-            .bindings
+    fn labels(&self, action: Action) -> impl Iterator<Item = String> {
+        self.bindings
             .iter()
-            .filter(|(_, bound)| *bound == action)
+            .filter(move |(_, bound)| *bound == action)
             .map(|(chords, _)| {
                 let names: Vec<String> = chords.iter().map(describe).collect();
                 // `g g` is usually written `gg`.
                 let single = names.iter().all(|name| name.chars().count() == 1);
                 names.join(if single { "" } else { " " })
             })
-            .collect();
-        keys.join(", ")
+    }
+
+    /// The keys of an action for display, such as `j, Down`.
+    pub fn keys(&self, action: Action) -> String {
+        self.labels(action).collect::<Vec<_>>().join(", ")
     }
 
     /// The first key of an action, for hints.
     pub fn key(&self, action: Action) -> String {
-        let keys = self.keys(action);
-        keys.split(", ").next().unwrap_or_default().to_string()
+        self.labels(action).next().unwrap_or_default()
     }
 }
 
@@ -215,23 +215,23 @@ fn chord(key: &KeyEvent) -> Chord {
     (code, modifiers)
 }
 
-const NAMES: &[(&str, KeyCode)] = &[
-    ("enter", KeyCode::Enter),
-    ("esc", KeyCode::Esc),
-    ("space", KeyCode::Char(' ')),
-    ("tab", KeyCode::Tab),
-    ("backtab", KeyCode::BackTab),
-    ("backspace", KeyCode::Backspace),
-    ("delete", KeyCode::Delete),
-    ("insert", KeyCode::Insert),
-    ("up", KeyCode::Up),
-    ("down", KeyCode::Down),
-    ("left", KeyCode::Left),
-    ("right", KeyCode::Right),
-    ("home", KeyCode::Home),
-    ("end", KeyCode::End),
-    ("pageup", KeyCode::PageUp),
-    ("pagedown", KeyCode::PageDown),
+const NAMES: &[(&str, KeyCode, &str)] = &[
+    ("enter", KeyCode::Enter, "Enter"),
+    ("esc", KeyCode::Esc, "Esc"),
+    ("space", KeyCode::Char(' '), "Space"),
+    ("tab", KeyCode::Tab, "Tab"),
+    ("backtab", KeyCode::BackTab, "Shift-Tab"),
+    ("backspace", KeyCode::Backspace, "Backspace"),
+    ("delete", KeyCode::Delete, "Delete"),
+    ("insert", KeyCode::Insert, "Insert"),
+    ("up", KeyCode::Up, "Up"),
+    ("down", KeyCode::Down, "Down"),
+    ("left", KeyCode::Left, "Left"),
+    ("right", KeyCode::Right, "Right"),
+    ("home", KeyCode::Home, "Home"),
+    ("end", KeyCode::End, "End"),
+    ("pageup", KeyCode::PageUp, "PgUp"),
+    ("pagedown", KeyCode::PageDown, "PgDn"),
 ];
 
 /// One or more keys separated by spaces: `j`, `g g`, `ctrl-d`, `f5`.
@@ -264,8 +264,8 @@ fn parse(text: &str) -> Result<Vec<Chord>> {
             (Some(c), None) => KeyCode::Char(c),
             _ => NAMES
                 .iter()
-                .find(|(known, _)| *known == name)
-                .map(|(_, code)| *code)
+                .find(|(known, _, _)| *known == name)
+                .map(|(_, code, _)| *code)
                 .or_else(|| {
                     let number = name.strip_prefix('f')?.parse().ok()?;
                     (1..=12).contains(&number).then_some(KeyCode::F(number))
@@ -287,19 +287,22 @@ fn describe(chord: &Chord) -> String {
     let (code, modifiers) = chord;
     let mut name = String::new();
     for (modifier, prefix) in [
-        (KeyModifiers::CONTROL, "ctrl-"),
-        (KeyModifiers::ALT, "alt-"),
-        (KeyModifiers::SHIFT, "shift-"),
+        (KeyModifiers::CONTROL, "Ctrl-"),
+        (KeyModifiers::ALT, "Alt-"),
+        (KeyModifiers::SHIFT, "Shift-"),
     ] {
         if modifiers.contains(modifier) {
             name.push_str(prefix);
         }
     }
-    match NAMES.iter().find(|(_, known)| known == code) {
-        Some((known, _)) => name.push_str(known),
+    match NAMES.iter().find(|(_, known, _)| known == code) {
+        Some((_, _, label)) => name.push_str(label),
         None => match code {
+            KeyCode::Char(c) if modifiers.contains(KeyModifiers::CONTROL) => {
+                name.push(c.to_ascii_uppercase())
+            }
             KeyCode::Char(c) => name.push(*c),
-            KeyCode::F(number) => name.push_str(&format!("f{number}")),
+            KeyCode::F(number) => name.push_str(&format!("F{number}")),
             _ => name.push('?'),
         },
     }
@@ -332,7 +335,7 @@ mod tests {
         }
         assert_eq!(keys.lookup(&press("g")), Lookup::Prefix);
         assert_eq!(keys.lookup(&press("g x")), Lookup::None);
-        assert_eq!(keys.keys(Action::First), "gg, home");
+        assert_eq!(keys.keys(Action::First), "gg, Home");
     }
 
     #[test]
@@ -343,7 +346,7 @@ mod tests {
         assert_eq!(keys.lookup(&press("q")), Lookup::None);
         // The default `g g` would never be reached.
         assert_eq!(keys.lookup(&press("g")), Lookup::Action(Action::Down));
-        assert_eq!(keys.keys(Action::First), "home");
+        assert_eq!(keys.keys(Action::First), "Home");
     }
 
     #[test]

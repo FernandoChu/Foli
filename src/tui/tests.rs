@@ -832,3 +832,66 @@ fn markdown_editor_and_saved_views_keep_input_and_sort_state() {
     s.finish_jobs();
     s.shows("CSL-JSON");
 }
+
+#[test]
+fn guide_distinguishes_keys_actions_and_separators_across_modes() {
+    use ratatui::style::{Color, Modifier};
+    let mut s = Session::new(&[ONE]);
+    s.shows(" NORMAL  ? Help · q Quit · a Add");
+    let bar = s.terminal.backend().buffer();
+    assert!(bar[(1, 23)].modifier.contains(Modifier::REVERSED));
+    assert_eq!(bar[(9, 23)].fg, Color::Cyan);
+    assert!(bar[(9, 23)].modifier.contains(Modifier::BOLD));
+    assert_eq!(bar[(11, 23)].fg, Color::Gray);
+    assert!(bar[(11, 23)].modifier.is_empty());
+    assert!(bar[(16, 23)].modifier.contains(Modifier::DIM));
+    s.keys("e");
+    s.shows(" INSERT  Tab Next · Shift-Tab Previous · Ctrl-S Save · Esc Cancel");
+    s.keys("!");
+    s.press(KeyCode::Esc);
+    s.shows(" INSERT  y Discard · s Save · Esc Keep editing");
+    s.keys("yT");
+    s.shows(" TRASH  d Restore · T Library · u Undo · ? Help");
+}
+
+#[test]
+fn guide_only_truncates_between_complete_shortcuts() {
+    let mut s = Session::new(&[ONE]);
+    let full = " NORMAL  ? Help · q Quit · a Add · i Import · e Edit · f Attach · Enter Open · y Copy · / Search · x Export";
+    let width = full.chars().count() as u16;
+    for columns in 40..=width {
+        s.terminal = Terminal::new(TestBackend::new(columns, 10)).unwrap();
+        let screen = s.screen();
+        let bar = screen.lines().last().unwrap().trim_end();
+        if columns == width {
+            assert_eq!(bar, full);
+        } else {
+            let prefix = bar.strip_suffix(" …").unwrap();
+            assert!(
+                full.strip_prefix(prefix).unwrap().starts_with(" · "),
+                "{bar}"
+            );
+        }
+    }
+}
+
+#[test]
+fn guide_uses_configured_keys_and_omits_unbound_actions() {
+    let mut s = Session::new(&[ONE]);
+    s.app.keys = KeyMap::parse(
+        r#"[normal]
+        help = ["f3"]
+        quit = []
+        add = ["ctrl-n"]
+        import = ["圏"]
+        edit = ["z z"]
+    "#,
+    )
+    .unwrap();
+    // The test backend stores a blank cell for the second column of a wide key.
+    s.shows(" NORMAL  F3 Help · Ctrl-N Add · 圏  Import · zz Edit");
+    s.keys("z");
+    s.shows(" NORMAL  Waiting for the next key");
+    s.keys("z");
+    s.shows(" INSERT  Tab Next");
+}
