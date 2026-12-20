@@ -63,6 +63,12 @@ Foli remembers the sort order, details panel and column preferences. Use `:width
 reserve 24 characters for citation keys or `:width authors hide` to hide authors. Either column
 accepts `auto` to restore automatic sizing. The title fills the remaining space.
 
+When adding or editing a reference, click a label to focus its field or click in the text to place
+the cursor. The mouse wheel moves through fields. Click the current type to cycle through types.
+Click **Save** or **Cancel** at the top right, or press `Ctrl-S` or `Esc`. If you cancel with unsaved
+changes, choose **Discard**, **Save** or **Back** beside the prompt. Mouse capture ends when you
+leave the reference editor.
+
 In the editor, write names as `Family, Given`, `Family, Given, Jr.` or `{Organization}`, separated by
 `;`. A hint shows how the names are read. Relations, LaTeX overrides of fields other than the title
 and less common `extra` data can only be changed with `foli update`.

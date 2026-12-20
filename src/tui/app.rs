@@ -664,6 +664,13 @@ impl App {
     pub fn handle(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.key(key),
+            Event::Mouse(mouse) => {
+                if let Mode::Editor(editor) = &mut self.mode
+                    && let Some(code) = editor.mouse(mouse)
+                {
+                    self.key(KeyEvent::new(code, KeyModifiers::NONE));
+                }
+            }
             Event::Paste(text) => self.paste(&text),
             _ => {}
         }

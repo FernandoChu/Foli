@@ -1,6 +1,7 @@
 //! Drawing. Every string from the library goes through `fit` or `pad`, which replace control
 //! characters and keep columns aligned.
 
+use crossterm::event::KeyCode;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -11,7 +12,7 @@ use super::app::review::Review;
 use super::app::{
     App, AttachForm, COPY_CHOICES, Columns, Export, Files, Mode, SaveForm, matching_commands,
 };
-use super::editor::{Editor, FieldId, Prompt};
+use super::editor::{Editor, EditorLayout, FieldId, Prompt};
 use super::input::{Input, fit, pad};
 use super::keys::Action;
 use crate::attachments::{FileStatus, authors};
@@ -32,6 +33,9 @@ const ABSTRACT_ROWS: usize = 5;
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     if area.width < 40 || area.height < 10 {
+        if let Mode::Editor(editor) = &mut app.mode {
+            editor.layout = EditorLayout::default();
+        }
         let text = fit("Foli needs at least 40x10", area.width.into());
         frame.render_widget(Paragraph::new(text), area);
         return;
@@ -627,6 +631,59 @@ fn prompt(frame: &mut Frame, area: Rect, sign: &'static str, field: &Input) {
 
 // ---- Editor ----
 
+fn editor_header(frame: &mut Frame, title: Rect, notes: Rect, editor: &mut Editor) {
+    // Put confirmations beside their prompt, away from a double-click on Save or Cancel.
+    let mut area = if editor.prompt.is_some() {
+        Rect::new(notes.x, notes.y + 1, notes.width, 1)
+    } else {
+        title
+    };
+    let buttons: &[(&str, KeyCode)] = match editor.prompt {
+        _ if editor.saving => &[],
+        None => &[("Save", KeyCode::F(2)), ("Cancel", KeyCode::Esc)],
+        Some(Prompt::Discard) => &[
+            ("Discard", KeyCode::Char('y')),
+            ("Save", KeyCode::Char('s')),
+            ("Back", KeyCode::Esc),
+        ],
+        Some(Prompt::Overrides) => &[
+            ("Keep", KeyCode::Char('k')),
+            ("Discard", KeyCode::Char('d')),
+            ("Back", KeyCode::Esc),
+        ],
+        Some(Prompt::Conflict) => &[
+            ("Combine", KeyCode::Char('r')),
+            ("Reload", KeyCode::Char('l')),
+            ("Back", KeyCode::Esc),
+        ],
+    };
+    for &(label, key) in buttons.iter().rev() {
+        let width = label.len() as u16 + 2;
+        let button = Rect::new(area.right() - width - 1, area.y, width, 1);
+        area.width -= width + 1;
+        let style = if matches!(label, "Discard" | "Reload") {
+            WARNING
+        } else {
+            ACCENT
+        };
+        frame.render_widget(styled(format!(" {label} "), style.patch(REVERSED)), button);
+        editor.layout.buttons.push((button, key));
+    }
+    let title = if editor.prompt.is_some() { title } else { area };
+    let name = match &editor.base {
+        None => "New reference".to_string(),
+        Some(item) => format!("Edit {}", item.key),
+    };
+    let mark = if editor.dirty() { " [unsaved]" } else { "" };
+    let name = fit(&format!(" {name}{mark}"), title.width.into());
+    line(
+        frame,
+        title,
+        0,
+        styled(name, ACCENT.add_modifier(Modifier::BOLD)),
+    );
+}
+
 fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
     let [title, form, notes] = Layout::vertical([
         Constraint::Length(1),
@@ -635,21 +692,14 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
     ])
     .areas(area);
     let width = usize::from(area.width);
-    let name = match &editor.base {
-        None => "New reference".to_string(),
-        Some(item) => format!("Edit {}", item.key),
-    };
-    let mark = if editor.dirty() { " [unsaved]" } else { "" };
-    let name = fit(&format!(" {name}{mark}"), width);
-    line(
-        frame,
-        title,
-        0,
-        styled(name, ACCENT.add_modifier(Modifier::BOLD)),
-    );
-
     // The abstract is the last field and the only one taking several rows.
     let height = usize::from(form.height);
+    editor.layout = EditorLayout {
+        prompt: editor.prompt,
+        max_scroll: (editor.fields.len() - 1).saturating_sub(height.saturating_sub(ABSTRACT_ROWS)),
+        ..EditorLayout::default()
+    };
+    editor_header(frame, title, notes, editor);
     let rows = |index: usize| {
         if editor.fields[index].input.is_multiline() {
             ABSTRACT_ROWS
@@ -657,7 +707,10 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
             1
         }
     };
-    let mut scroll = editor.scroll.min(editor.active);
+    let mut scroll = editor
+        .scroll
+        .min(editor.active)
+        .min(editor.layout.max_scroll);
     while (scroll..=editor.active).map(rows).sum::<usize>() > height && scroll < editor.active {
         scroll += 1;
     }
@@ -690,10 +743,11 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
         if field.input.is_multiline() {
             let (lines, cursor) = field.input.wrapped(value.width.into());
             let first = if active {
-                (cursor.0 + 1).saturating_sub(count)
+                field.input.first_row(cursor.0, count)
             } else {
                 0
             };
+            editor.layout.fields.push((value, first));
             for (offset, text) in lines.into_iter().skip(first).take(count).enumerate() {
                 line(frame, value, offset as u16, text);
             }
@@ -705,6 +759,7 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
                 frame.set_cursor_position(position);
             }
         } else {
+            editor.layout.fields.push((value, 0));
             let style = if field.locked { DIM } else { Style::new() };
             let editing = editing && !field.locked && field.id != FieldId::Type;
             input(frame, value, &field.input, editing, style);
@@ -715,16 +770,18 @@ fn editor(frame: &mut Frame, area: Rect, editor: &mut Editor) {
 
     let key = format!(" Citation key: {}", editor.key_preview);
     line(frame, notes, 0, styled(fit(&key, width), ACCENT));
-    let field = editor.field();
-    let hint = match (&field.theirs, editor.names_preview()) {
-        (Some(theirs), _) => styled(
-            fit(&format!(" Changed elsewhere to: {theirs}"), width),
-            WARNING,
-        ),
-        (None, Some(names)) => styled(fit(&format!(" {names}"), width), DIM),
-        (None, None) => styled(fit(&format!(" {}", field.hint), width), DIM),
-    };
-    line(frame, notes, 1, hint);
+    if editor.prompt.is_none() {
+        let field = editor.field();
+        let hint = match (&field.theirs, editor.names_preview()) {
+            (Some(theirs), _) => styled(
+                fit(&format!(" Changed elsewhere to: {theirs}"), width),
+                WARNING,
+            ),
+            (None, Some(names)) => styled(fit(&format!(" {names}"), width), DIM),
+            (None, None) => styled(fit(&format!(" {}", field.hint), width), DIM),
+        };
+        line(frame, notes, 1, hint);
+    }
     let (text, style) = match (editor.prompt, &editor.error) {
         (Some(Prompt::Overrides), message) => (message.clone().unwrap_or_default(), WARNING),
         (Some(Prompt::Discard), _) => ("Discard your changes?".to_string(), WARNING),

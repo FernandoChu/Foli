@@ -1,6 +1,8 @@
 //! The form for adding and editing a reference. It turns changed fields into a `Patch`, so
 //! values it does not show and changes made elsewhere are never overwritten.
 
+use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Position, Rect};
 use serde_json::Value;
 
 use super::input::Input;
@@ -49,6 +51,16 @@ pub enum Prompt {
     Conflict,
 }
 
+/// Hit targets from the last frame. Each visible field has a value rectangle and
+/// the first displayed line of its text. Labels occupy the space to its left.
+#[derive(Debug, Clone, Default)]
+pub struct EditorLayout {
+    pub fields: Vec<(Rect, usize)>,
+    pub buttons: Vec<(Rect, KeyCode)>,
+    pub prompt: Option<Prompt>,
+    pub max_scroll: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct Editor {
     pub base: Option<Item>,
@@ -56,6 +68,7 @@ pub struct Editor {
     pub active: usize,
     /// First visible field, maintained while drawing.
     pub scroll: usize,
+    pub layout: EditorLayout,
     pub key_preview: String,
     pub error: Option<String>,
     pub prompt: Option<Prompt>,
@@ -66,7 +79,11 @@ pub struct Editor {
 
 const NAMES_HINT: &str = "Family, Given; Family, Given, Jr.; {Organization}";
 const LAYOUT: &[(FieldId, &str, &str)] = &[
-    (FieldId::Type, "Type", "Left/Right or Space to change"),
+    (
+        FieldId::Type,
+        "Type",
+        "Click value, Left/Right or Space to change",
+    ),
     (
         FieldId::Text(TextField::Title),
         "Title",
@@ -178,6 +195,7 @@ impl Editor {
             fields,
             active: 1, // the title
             scroll: 0,
+            layout: EditorLayout::default(),
             key_preview: String::new(),
             error: None,
             prompt: None,
@@ -202,6 +220,63 @@ impl Editor {
         let count = self.fields.len();
         let offset = if down { 1 } else { count - 1 };
         self.active = (self.active + offset) % count;
+    }
+
+    /// Navigate directly, returning a key for actions shared with the keyboard.
+    pub fn mouse(&mut self, mouse: MouseEvent) -> Option<KeyCode> {
+        let layout = &self.layout;
+        if self.saving || layout.fields.is_empty() || self.prompt != layout.prompt {
+            return None;
+        }
+        let pos = Position::new(mouse.column, mouse.row);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some((_, key)) = layout.buttons.iter().find(|(area, _)| area.contains(pos)) {
+                    return Some(*key);
+                }
+                if self.prompt.is_some() {
+                    return None;
+                }
+                let (offset, &(area, first)) =
+                    layout.fields.iter().enumerate().find(|(_, (area, _))| {
+                        (area.top()..area.bottom()).contains(&pos.y) && pos.x < area.right()
+                    })?;
+                self.active = self.scroll + offset;
+                self.error = None;
+                let field = self.field_mut();
+                if pos.x >= area.x && !field.locked {
+                    if field.id == FieldId::Type {
+                        if usize::from(pos.x - area.x) < field.input.text().len() {
+                            return Some(KeyCode::Right);
+                        }
+                    } else {
+                        field.input.place_cursor(
+                            area.width.into(),
+                            first,
+                            (pos.y - area.y).into(),
+                            (pos.x - area.x).into(),
+                        );
+                    }
+                }
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if self.prompt.is_none() => {
+                let step = if mouse.kind == MouseEventKind::ScrollDown {
+                    1
+                } else {
+                    -1
+                };
+                self.active = self
+                    .active
+                    .saturating_add_signed(step)
+                    .min(self.fields.len() - 1);
+                self.scroll = self
+                    .scroll
+                    .saturating_add_signed(step)
+                    .min(layout.max_scroll);
+            }
+            _ => {}
+        }
+        None
     }
 
     pub fn cycle_type(&mut self, forward: bool) {

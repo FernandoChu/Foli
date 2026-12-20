@@ -16,7 +16,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crossterm::cursor::Show;
-use crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste};
+use crossterm::event::{
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, MouseEventKind,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -50,7 +53,13 @@ impl Drop for Restore {
 }
 
 fn restore() {
-    let _ = execute!(stdout(), DisableBracketedPaste, LeaveAlternateScreen, Show);
+    let _ = execute!(
+        stdout(),
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        Show
+    );
     let _ = disable_raw_mode();
 }
 
@@ -114,22 +123,44 @@ fn event_loop(
     signal: &AtomicUsize,
 ) -> io::Result<()> {
     let mut redraw = true;
+    let mut capturing = false;
     let mut size = terminal.size()?;
     let mut checked = Instant::now();
     while !app.quit && signal.load(Ordering::Relaxed) == 0 {
         if redraw {
+            // Leave native terminal selection alone outside the reference editor.
+            let editing = matches!(app.mode, app::Mode::Editor(_));
+            if editing != capturing {
+                if editing {
+                    execute!(stdout(), EnableMouseCapture)?;
+                } else {
+                    execute!(stdout(), DisableMouseCapture)?;
+                }
+                capturing = editing;
+            }
             terminal.draw(|frame| view::draw(frame, app))?;
             redraw = false;
         }
         if event::poll(TICK)? {
             // Take everything that is waiting, so fast typing draws once.
             loop {
-                app.handle(event::read()?);
+                let event = event::read()?;
+                // Motion events are frequent. Only redraw for actions we handle.
+                if !matches!(&event, Event::Mouse(m) if matches!(m.kind,
+                    MouseEventKind::Moved | MouseEventKind::Drag(_) | MouseEventKind::Up(_)))
+                {
+                    let geometry_changed = matches!(event, Event::Resize(..) | Event::Mouse(_));
+                    app.handle(event);
+                    redraw = true;
+                    // A second click must use the layout after the first click or resize.
+                    if geometry_changed {
+                        break;
+                    }
+                }
                 if app.quit || !event::poll(Duration::ZERO)? {
                     break;
                 }
             }
-            redraw = true;
         }
         redraw |= app.poll_jobs();
         // Some pseudo-terminals resize without delivering a resize event.

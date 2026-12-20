@@ -1,10 +1,12 @@
-//! Drives the interface with key events against a temporary library and an in-memory screen.
+//! Drives the interface against a temporary library and an in-memory screen.
 
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use tempfile::TempDir;
@@ -79,6 +81,30 @@ impl Session {
     fn control(&mut self, letter: char) {
         let key = KeyEvent::new(KeyCode::Char(letter), KeyModifiers::CONTROL);
         self.app.handle(Event::Key(key));
+    }
+
+    fn mouse(&mut self, kind: MouseEventKind, column: u16, row: u16) {
+        self.screen();
+        self.app.handle(Event::Mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
+    }
+
+    fn click(&mut self, column: u16, row: u16) {
+        self.mouse(MouseEventKind::Down(MouseButton::Left), column, row);
+    }
+
+    fn button(&mut self, name: &str) {
+        let screen = self.screen();
+        let (x, y) = screen
+            .lines()
+            .enumerate()
+            .find_map(|(y, line)| line.find(&format!(" {name} ")).map(|x| (x + 1, y)))
+            .unwrap_or_else(|| panic!("missing button {name}\n{screen}"));
+        self.click(x as u16, y as u16);
     }
 
     fn keys(&mut self, text: &str) {
@@ -279,6 +305,87 @@ fn selections_apply_to_copy_and_export() {
     session.finish_jobs();
     let written = fs::read_to_string(session.path("out.bib")).unwrap();
     assert!(written.contains("@book{one,") && written.contains("@book{two,"));
+}
+
+#[test]
+fn clicking_fields_and_saving_uses_the_regular_editor() {
+    let mut s = Session::new(&[ONE]);
+    s.click(18, 2);
+    assert!(matches!(s.app.mode, Mode::Normal));
+    s.keys("e");
+    s.click(3, 4);
+    assert_eq!(s.editor_field(), Some("Authors"));
+    s.click(18, 2);
+    s.mouse(MouseEventKind::Drag(MouseButton::Left), 19, 5);
+    s.keys("!");
+    s.shows("Al!pha");
+    s.click(2, 1);
+    assert_eq!(s.editor_field(), Some("Type"));
+    s.shows("book");
+    s.click(17, 1);
+    s.shows("chapter");
+    s.button("Save");
+    s.click(18, 1);
+    s.finish_jobs();
+    assert!(matches!(s.app.mode, Mode::Normal));
+    let item = s.item("one");
+    assert_eq!(item.title(), "Al!pha");
+    assert_eq!(item.item_type.as_str(), "chapter");
+}
+
+#[test]
+fn mouse_cancel_requires_confirmation_and_blocks_fields_until_resolved() {
+    let mut s = Session::new(&[ONE]);
+    s.keys("e!");
+    s.button("Cancel");
+    s.shows("Discard your changes?");
+    s.click(17, 1);
+    s.mouse(MouseEventKind::ScrollDown, 2, 4);
+    assert_eq!(s.editor_field(), Some("Title"));
+    s.button("Back");
+    s.shows("Alpha!");
+    s.button("Cancel");
+    s.button("Discard");
+    assert!(matches!(s.app.mode, Mode::Normal));
+    assert_eq!(s.item("one").title(), "Alpha");
+    s.keys("a");
+    s.button("Save");
+    s.finish_jobs();
+    s.shows("'title' is required");
+    s.button("Cancel");
+    assert!(matches!(s.app.mode, Mode::Normal));
+}
+
+#[test]
+fn mouse_tracks_visible_fields_after_wheel_navigation_and_resize() {
+    let mut s = Session::new(&[ONE]);
+    s.terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+    s.keys("e");
+    s.mouse(MouseEventKind::ScrollDown, 16, 3);
+    s.click(2, 1);
+    assert_eq!(s.editor_field(), Some("Title"));
+    s.mouse(MouseEventKind::ScrollUp, 16, 3);
+    assert_eq!(s.editor_field(), Some("Type"));
+    for _ in 0..30 {
+        s.mouse(MouseEventKind::ScrollDown, 16, 3);
+    }
+    assert_eq!(s.editor_field(), Some("Abstract"));
+    s.app.handle(Event::Paste("0\n1\n2\n3\n4\n5".into()));
+    s.click(16, 2);
+    s.keys("!");
+    s.shows("!3");
+    s.terminal = Terminal::new(TestBackend::new(20, 5)).unwrap();
+    s.click(26, 0);
+    assert!(matches!(s.app.mode, Mode::Editor(_)));
+    s.terminal = Terminal::new(TestBackend::new(80, 36)).unwrap();
+    s.click(2, 2);
+    assert_eq!(s.editor_field(), Some("Title"));
+    s.button("Save");
+    s.finish_jobs();
+    assert_eq!(
+        s.item("one").text(TextField::Abstract),
+        Some("0\n1\n2\n!3\n4\n5")
+    );
 }
 
 #[test]

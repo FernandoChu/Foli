@@ -11,6 +11,9 @@ pub struct Input {
     /// Byte offset, always on a character boundary.
     cursor: usize,
     multiline: bool,
+    /// Keep the clicked text in place while moving the caret within the viewport.
+    /// A display column for single lines, or a wrapped row for multiline fields.
+    origin: usize,
 }
 
 impl Input {
@@ -19,6 +22,7 @@ impl Input {
             text: text.to_string(),
             cursor: text.len(),
             multiline: false,
+            origin: 0,
         }
     }
 
@@ -39,6 +43,7 @@ impl Input {
 
     /// Replace the text and move the cursor to its end.
     pub fn set(&mut self, text: &str) {
+        self.origin = 0;
         self.text = text.to_string();
         self.cursor = self.text.len();
     }
@@ -86,6 +91,9 @@ impl Input {
     }
 
     fn delete(&mut self, from: usize, to: usize) {
+        if from == 0 {
+            self.origin = 0;
+        }
         self.text.replace_range(from..to, "");
         self.cursor = from;
     }
@@ -152,65 +160,122 @@ impl Input {
         true
     }
 
+    /// Byte offset and display column of the first visible character.
+    fn window_start(&self, width: usize) -> (usize, usize) {
+        let before: usize = self.text[..self.cursor].chars().map(char_width).sum();
+        let pinned = if self.origin > 0 && self.origin <= before {
+            let total: usize = self.text.chars().map(char_width).sum();
+            self.origin.min((total + 1).saturating_sub(width))
+        } else {
+            0
+        };
+        let skip = (before + 1).saturating_sub(width).max(pinned);
+        let mut column = 0;
+        for (index, c) in self.text.char_indices() {
+            if column >= skip {
+                return (index, column);
+            }
+            column += char_width(c);
+        }
+        (self.text.len(), column)
+    }
+
     /// The part of a single-line field that fits, and the cursor column within it.
     pub fn window(&self, width: usize) -> (String, u16) {
-        let before: usize = self.text[..self.cursor].chars().map(char_width).sum();
-        let skip = (before + 1).saturating_sub(width);
-        let mut column = 0;
-        let mut start = None;
-        let mut used = 0;
+        let (start, _) = self.window_start(width);
+        let cursor: usize = self.text[start.min(self.cursor)..self.cursor]
+            .chars()
+            .map(char_width)
+            .sum();
         let mut shown = String::new();
-        for c in self.text.chars() {
-            let size = char_width(c);
-            if column >= skip {
-                start.get_or_insert(column);
-                if used + size > width {
-                    break;
-                }
-                shown.push(visible(c));
-                used += size;
+        let mut used = 0;
+        for c in self.text[start..].chars() {
+            used += char_width(c);
+            if used > width {
+                break;
             }
-            column += size;
+            shown.push(visible(c));
         }
-        let cursor = before.saturating_sub(start.unwrap_or(column));
         (shown, u16::try_from(cursor).unwrap_or(u16::MAX))
     }
 
-    /// Every line of a multi-line field after wrapping, and the cursor as (line, column).
-    pub fn wrapped(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+    /// Use the same byte ranges for drawing and mouse hit testing.
+    fn wrap_ranges(&self, width: usize) -> (Vec<std::ops::Range<usize>>, (usize, usize)) {
         let width = width.max(2);
-        let mut lines = vec![String::new()];
+        let mut lines = Vec::new();
+        let mut start = 0;
         let mut column = 0;
         let mut cursor = (0, 0);
         for (index, c) in self.text.char_indices() {
             let size = char_width(c);
             if c != '\n' && column + size > width {
-                lines.push(String::new());
+                lines.push(start..index);
+                start = index;
                 column = 0;
             }
             if index == self.cursor {
-                cursor = (lines.len() - 1, column);
+                cursor = (lines.len(), column);
             }
             if c == '\n' {
-                lines.push(String::new());
+                lines.push(start..index);
+                start = index + 1;
                 column = 0;
             } else {
-                if let Some(line) = lines.last_mut() {
-                    line.push(visible(c));
-                }
                 column += size;
             }
         }
         if self.cursor == self.text.len() {
             if column >= width {
-                lines.push(String::new());
+                lines.push(start..self.text.len());
+                start = self.text.len();
                 column = 0;
             }
-            cursor = (lines.len() - 1, column);
+            cursor = (lines.len(), column);
         }
+        lines.push(start..self.text.len());
         // The cursor may sit on a line break right after a full line.
         cursor.1 = cursor.1.min(width - 1);
         (lines, cursor)
+    }
+
+    pub fn wrapped(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+        let (lines, cursor) = self.wrap_ranges(width);
+        let text = lines
+            .into_iter()
+            .map(|range| self.text[range].chars().map(visible).collect())
+            .collect();
+        (text, cursor)
+    }
+
+    pub fn first_row(&self, cursor_row: usize, height: usize) -> usize {
+        (cursor_row + 1)
+            .saturating_sub(height)
+            .max(self.origin.min(cursor_row))
+    }
+
+    pub fn place_cursor(&mut self, width: usize, first: usize, row: usize, column: usize) {
+        let end = self.text.len();
+        let range = if self.multiline {
+            self.origin = first;
+            self.wrap_ranges(width)
+                .0
+                .into_iter()
+                .nth(first + row)
+                .unwrap_or(end..end)
+        } else {
+            let (start, offset) = self.window_start(width);
+            self.origin = offset;
+            start..end
+        };
+        let mut used = 0;
+        self.cursor = range.end;
+        for (i, c) in self.text[range.clone()].char_indices() {
+            used += char_width(c);
+            if used > column {
+                self.cursor = range.start + i;
+                break;
+            }
+        }
     }
 }
 
@@ -293,6 +358,30 @@ mod tests {
         let (lines, cursor) = input.wrapped(3);
         assert_eq!(lines, ["abc", "d", "ef"]);
         assert_eq!(cursor, (2, 2));
+    }
+
+    #[test]
+    fn clicks_use_visible_columns_and_utf8_boundaries() {
+        let mut input = Input::new("abcdef圏éX");
+        assert_eq!(input.window(5), ("圏éX".into(), 4));
+        input.place_cursor(5, 0, 0, 1);
+        assert_eq!(input.window(5), ("圏éX".into(), 0));
+        input.place_cursor(5, 0, 0, 3);
+        input.insert("!");
+        assert_eq!(input.text(), "abcdef圏é!X");
+        assert_eq!(input.window(30).0, input.text());
+        input.place_cursor(30, 0, 0, 29);
+        input.insert("?");
+        assert!(input.text().ends_with("X?"));
+
+        let mut abstract_text = Input::multiline("one\nabc圏de\nf");
+        assert_eq!(abstract_text.wrapped(4).0, ["one", "abc", "圏de", "f"]);
+        abstract_text.place_cursor(4, 1, 1, 2);
+        abstract_text.insert("!");
+        assert_eq!(abstract_text.text(), "one\nabc圏!de\nf");
+        abstract_text.place_cursor(4, 0, 0, 3);
+        abstract_text.insert("?");
+        assert!(abstract_text.text().starts_with("one?\n"));
     }
 
     #[test]
