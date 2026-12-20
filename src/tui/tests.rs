@@ -657,6 +657,37 @@ fn files_can_be_deleted_with_their_attachment() {
 }
 
 #[test]
+fn enter_answers_yes_wherever_y_does() {
+    let mut s = Session::new(&[ONE, TWO]);
+    fs::write(s.path("a.pdf"), "a").unwrap();
+    s.keys("f~/a.pdf");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    s.keys("Fd");
+    s.shows("y/Enter Yes");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    assert!(s.item("one").attachments.is_empty());
+    s.press(KeyCode::Esc);
+
+    s.keys(":regenerate");
+    s.press(KeyCode::Enter);
+    s.shows(" RENAME  y/Enter Confirm");
+    assert_eq!(s.item("one").title(), "Alpha");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    assert_ne!(s.item("one").key, "one");
+    s.press(KeyCode::Esc);
+
+    s.keys("d");
+    s.shows(" REVIEW  y/Enter Confirm");
+    assert_eq!(s.app.ids.len(), 2);
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    assert_eq!(s.app.ids.len(), 1);
+}
+
+#[test]
 fn control_characters_never_reach_the_screen() {
     let mut session = Session::new(&[
         r#"{"type":"book","title":"T","key":"one","extra":{"note":"a\u001b]52;c;eA==\u0007b"}}"#,

@@ -623,7 +623,7 @@ fn shortcut_line(
 
 fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
     let width = usize::from(area.width);
-    const CONFIRM: &[(&str, &str)] = &[("y", "Confirm"), ("j/k", "Scroll"), ("Esc", "Cancel")];
+    const CONFIRM: &[(&str, &str)] = &[("y/Enter", "Confirm"), ("j/k", "Scroll"), ("Esc", "Cancel")];
     let (name, hints): (&str, &[(&str, &str)]) = match &app.mode {
         Mode::Search { input: field, .. } => return prompt(frame, area, "/", field),
         Mode::Command { input: field } => return prompt(frame, area, ":", field),
@@ -749,7 +749,7 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
             ],
         ),
         Mode::Files(files) if files.confirm.is_some() => {
-            ("FILES", &[("y", "Yes"), ("Any other key", "No")])
+            ("FILES", &[("y/Enter", "Yes"), ("Any other key", "No")])
         }
         Mode::Files(_) => (
             "FILES",

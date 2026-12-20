@@ -136,7 +136,7 @@ If you edit a field and its LaTeX override becomes stale, choose `k` to keep the
 
 Run `:formula` to edit the formula with a live preview for the current reference or selection.
 `Ctrl-U` clears text back to the start. `Ctrl-S` saves a valid formula for future additions.
-Use `:regenerate` separately to preview renames. Check existing citations before pressing `y`.
+Use `:regenerate` separately to preview renames. Check existing citations before confirming with `y` or `Enter`.
 Foli retains the old keys as aliases. Press `Esc` to cancel either operation.
 
 ## Command line
@@ -220,7 +220,7 @@ For example, `Thesis/Methods` appears under `Thesis`. The parent includes each r
 even when several children contain it. Empty collections disappear automatically.
 
 In the TUI, choose a reference or select several with `v` or `Space`. Preview the change with
-one of these commands, then press `y` to confirm. Press `u` to review an undo.
+one of these commands, then press `y` or `Enter` to confirm. Press `u` to review an undo.
 
 | Task | TUI commands |
 | --- | --- |
@@ -390,7 +390,7 @@ Review imported TeX before compiling it, particularly when the bibliography came
 
 ### Trash and undo
 
-Press `d` to review the change, then `y` to confirm or `Esc` to cancel. Trashed references retain
+Press `d` to review the change, then `y` or `Enter` to confirm or `Esc` to cancel. Trashed references retain
 their keys and files. Use `T` to find them, then `d` to restore them. From the CLI, pass one or more keys.
 
 ```sh

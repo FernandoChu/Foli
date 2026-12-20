@@ -502,7 +502,7 @@ impl App {
                 confirm,
                 ..
             } => {
-                if key.code == KeyCode::Char('y')
+                if confirms(&key)
                     && let Some(task) = confirm.take()
                 {
                     return self.start_review(*task, Some(*screen));
@@ -591,7 +591,7 @@ impl App {
                 }
             }
             Review::Regenerate { changes, scroll } => {
-                if key.code == KeyCode::Char('y') {
+                if confirms(&key) {
                     let task = Task::Rename(changes.clone(), self.library.formula().to_owned());
                     return self.start_review(task, Some(*screen));
                 }

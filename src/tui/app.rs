@@ -1480,7 +1480,7 @@ impl App {
             return;
         };
         if let Some((change, _)) = files.confirm.take() {
-            if key.code == KeyCode::Char('y') {
+            if confirms(&key) {
                 self.change_file(&files.item, &file.id, change);
             }
             self.mode = Mode::Files(files);
@@ -1658,6 +1658,11 @@ impl App {
         }
         self.mode = Mode::Export(export);
     }
+}
+
+/// The answer to a yes or no question.
+fn confirms(key: &KeyEvent) -> bool {
+    matches!(key.code, KeyCode::Char('y') | KeyCode::Enter)
 }
 
 fn is_control(key: &KeyEvent, letter: char) -> bool {
