@@ -5,6 +5,35 @@ Look up records by DOI, arXiv ID, ISBN or PMID, organize collections and attachm
 BibLaTeX or BibTeX file. Identifier lookup, metadata refresh and PDF retrieval need a network connection.
 [PLAN.md](PLAN.md) tracks the milestones. See [PDF downloads](#pdf-downloads) for provider settings.
 
+## Run with Nix
+
+With flakes enabled on Linux, run Foli directly or install it in your profile.
+
+```sh
+nix run github:FernandoChu/Foli
+nix profile install github:FernandoChu/Foli
+```
+
+The default package includes Poppler, `xdg-open`, and clipboard tools for Wayland and X11.
+It uses the same library and configuration as a Cargo build.
+
+To use Foli in a NixOS or Home Manager flake, add this input alongside `nixpkgs`.
+
+```nix
+inputs.foli = {
+  url = "github:FernandoChu/Foli";
+  inputs.nixpkgs.follows = "nixpkgs";
+};
+```
+
+In a Home Manager module that receives `inputs` and `pkgs`, add
+`inputs.foli.packages.${pkgs.stdenv.hostPlatform.system}.default` to `home.packages`.
+Run `nix flake update foli` in your configuration directory to pin a newer commit, then
+rebuild your configuration.
+
+From a checkout, `nix build` builds the package and runs its tests. Use `./result/bin/foli`
+to run that build.
+
 ## Build and test
 
 Foli needs stable Rust 1.89 or later and a C compiler for the bundled SQLite.
