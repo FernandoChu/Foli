@@ -131,11 +131,20 @@ test("content script watches a dynamic viewer and leaves ordinary browsing alone
   const { send, downloads } = background();
   let notify, disconnected = false, embed;
   const tick = () => new Promise(resolve => setImmediate(resolve));
+  // The transfer takes several steps, so wait for its result.
+  const until = async done => {
+    const deadline = Date.now() + 5000;
+    while (!done() && Date.now() < deadline) await tick();
+  };
   const window = {};
   window.top = window;
   const context = {
     browser: { runtime: { sendMessage: msg => send(paper, msg) } },
-    location: new URL(paper), URL, window, clearTimeout, setTimeout,
+    location: new URL(paper), URL, window, clearTimeout,
+    // The same clock as the background script, or the job would look expired. A failed test
+    // must not wait for the timers.
+    Date: { now: () => 0 },
+    setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
     document: { baseURI: paper, querySelectorAll: sel => sel.startsWith("embed") && embed ? [embed] : [] },
     MutationObserver: class {
       constructor(fn) { notify = fn; }
@@ -148,10 +157,10 @@ test("content script watches a dynamic viewer and leaves ordinary browsing alone
   assert.equal(notify, undefined);
   await send(handoff, arm);
   vm.runInNewContext(script("content.js"), context);
-  await tick();
+  await until(() => notify);
   embed = { getAttribute: () => "/file.pdf#view" };
   notify();
-  await tick();
+  await until(() => downloads.length && disconnected);
   assert.equal(downloads[0].url, "https://sci-hub.st/file.pdf");
   assert.ok(disconnected);
 });
