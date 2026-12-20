@@ -7,7 +7,7 @@ mod http;
 mod isbn;
 mod pmid;
 
-use crate::bib_import::date_string;
+use crate::bib_import::{date_string, names};
 use crate::error::{Error, Kind, Result};
 use crate::model::{
     Contributor, Identifier, Patch, Role, Scheme, bare_arxiv, bare_doi, parse_date,
@@ -201,6 +201,19 @@ fn unnamed(role: Role) -> Contributor {
         suffix: None,
         literal: None,
     }
+}
+
+/// A contributor with a last name that may start with particles, as in `van der Maaten`.
+fn with_last_name(last: String, role: Role) -> Contributor {
+    let split = if last.starts_with(char::is_lowercase) {
+        names::natural(&last.split(' ').collect::<Vec<_>>(), role)
+    } else {
+        None
+    };
+    split.unwrap_or_else(|| Contributor {
+        family: Some(last),
+        ..unnamed(role)
+    })
 }
 
 fn percent_decode(text: &str) -> Option<String> {

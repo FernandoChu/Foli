@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use super::http::{Provider, encode};
-use super::{invalid_response, not_found};
+use super::{invalid_response, not_found, unnamed, with_last_name};
 use crate::bib_import::{SOURCE, date_string};
 use crate::error::Result;
 use crate::model::{Contributor, Identifier, ItemType, Patch, Role, Scheme, TextField};
@@ -244,32 +244,33 @@ fn contributor(person: &Value, role: Role) -> Option<Contributor> {
         let text = plain(person.get(name)?.as_str()?);
         (!text.is_empty()).then_some(text)
     };
-    let family = part("family");
-    let mut result = Contributor {
-        role,
-        given: None,
-        family: None,
-        particle: None,
-        suffix: None,
-        literal: None,
+    let Some(family) = part("family") else {
+        return Some(Contributor {
+            literal: Some(
+                part("literal")
+                    .or_else(|| part("name"))
+                    .or_else(|| part("given"))?,
+            ),
+            ..unnamed(role)
+        });
     };
-    if family.is_none() {
-        result.literal = Some(
-            part("literal")
-                .or_else(|| part("name"))
-                .or_else(|| part("given"))?,
-        );
-        return Some(result);
-    }
     let particles: Vec<String> = ["dropping-particle", "non-dropping-particle"]
         .into_iter()
         .filter_map(part)
         .collect();
-    result.given = part("given");
-    result.family = family;
-    result.particle = (!particles.is_empty()).then(|| particles.join(" "));
-    result.suffix = part("suffix");
-    Some(result)
+    // Crossref has no field for particles and leaves them in the family name.
+    let mut person = if particles.is_empty() {
+        with_last_name(family, role)
+    } else {
+        Contributor {
+            family: Some(family),
+            particle: Some(particles.join(" ")),
+            ..unnamed(role)
+        }
+    };
+    person.given = part("given");
+    person.suffix = part("suffix");
+    Some(person)
 }
 
 /// Print and electronic editions each have an ISBN. One is enough to recognize the book.
@@ -326,6 +327,33 @@ mod tests {
         );
         assert_eq!(item.identifiers.len(), 1);
         assert_eq!(item.identifiers[0].value, "10.1038/Nature14539");
+    }
+
+    #[test]
+    fn particles_are_split_from_family_names() {
+        let item = item(
+            "10.1000/names",
+            r#"{"type":"book","title":"Title","author":[
+                {"given":"Niels","family":"van der Weide"},
+                {"given":"Jean","family":"d'Alembert"},
+                {"given":"Ivan","family":"Di Liberti"},
+                {"given":"José","family":"Ortega y Gasset"}]}"#,
+        );
+        let names: Vec<_> = item
+            .contributors
+            .iter()
+            .map(|c| (c.particle.as_deref(), c.family.as_deref().unwrap()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                (Some("van der"), "Weide"),
+                (Some("d'"), "Alembert"),
+                (None, "Di Liberti"),
+                (None, "Ortega y Gasset"),
+            ]
+        );
+        assert_eq!(item.contributors[0].given.as_deref(), Some("Niels"));
     }
 
     #[test]

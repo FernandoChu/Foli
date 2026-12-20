@@ -6,9 +6,11 @@ use roxmltree::{Document, Node};
 use serde_json::json;
 
 use super::http::Provider;
-use super::{doi_identifier, invalid_response, loose_date, month_number, not_found, unnamed};
+use super::{
+    doi_identifier, invalid_response, loose_date, month_number, not_found, unnamed, with_last_name,
+};
 use crate::bib_import::latex::collapse;
-use crate::bib_import::{SOURCE, date_string, names};
+use crate::bib_import::{SOURCE, date_string};
 use crate::error::Result;
 use crate::model::{
     Contributor, Identifier, ItemType, Patch, Role, Scheme, TextField, normalize_identifier,
@@ -286,16 +288,7 @@ fn contributor(author: Node, role: Role) -> Option<Contributor> {
             ..unnamed(role)
         });
     };
-    // Particles are part of the last name, as in `van der Maaten`.
-    let split = if last.starts_with(char::is_lowercase) {
-        names::natural(&last.split(' ').collect::<Vec<_>>(), role)
-    } else {
-        None
-    };
-    let mut person = split.unwrap_or_else(|| Contributor {
-        family: Some(last),
-        ..unnamed(role)
-    });
+    let mut person = with_last_name(last, role);
     person.given = text(author, &["ForeName"]).or_else(|| text(author, &["Initials"]));
     person.suffix = text(author, &["Suffix"]);
     Some(person)
