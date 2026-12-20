@@ -826,8 +826,7 @@ impl App {
                 self.refresh();
             }
             Action::Trash => self.confirm_trash(false),
-            Action::Purge if self.trash => self.confirm_trash(true),
-            Action::Purge => self.info("Permanent deletion is available only in Trash"),
+            Action::Purge => self.confirm_trash(true),
             Action::Undo => self.confirm_undo(),
             Action::Down => self.cursor = (self.cursor + 1).min(last),
             Action::Up => self.cursor = self.cursor.saturating_sub(1),

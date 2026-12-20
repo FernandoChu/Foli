@@ -482,7 +482,9 @@ impl Library {
                 }
                 let item = load(db, &id)?;
                 require_revision(&item, target.revision)?;
-                if item.deleted_at.is_none() {
+                // A reviewed deletion may skip the trash. The revision shows whether the
+                // reference was moved there or restored in the meantime.
+                if item.deleted_at.is_none() && matches!(mode, PurgeMode::Single { .. }) {
                     return Err(Error::conflict(
                         "not_trashed",
                         "Only trashed references can be purged",

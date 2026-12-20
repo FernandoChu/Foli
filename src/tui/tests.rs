@@ -1001,7 +1001,7 @@ fn trash_confirmation_and_undo_follow_the_selection() {
 }
 
 #[test]
-fn purge_only_in_trash_requires_confirmation_and_keeps_files_by_default() {
+fn purge_in_trash_requires_confirmation_and_keeps_files_by_default() {
     let mut s = Session::new(&[ONE, TWO]);
     let source = s.path("original.pdf");
     fs::write(&source, "local PDF").unwrap();
@@ -1009,9 +1009,6 @@ fn purge_only_in_trash_requires_confirmation_and_keeps_files_by_default() {
         .attach("one", &source, &Default::default())
         .unwrap();
     let copy = s.path("Library").join(&s.item("one").attachments[0].path);
-    s.keys("D");
-    s.shows("only in Trash");
-    assert!(s.item("one").deleted_at.is_none());
     s.keys("dy");
     s.finish_jobs();
     s.keys("TD");
@@ -1033,6 +1030,51 @@ fn purge_only_in_trash_requires_confirmation_and_keeps_files_by_default() {
     assert!(s.other().show("one").is_err());
     assert!(copy.exists() && source.exists());
     assert!(s.item("two").deleted_at.is_none());
+}
+
+#[test]
+fn purge_from_the_library_skips_the_trash_after_confirmation() {
+    let mut s = Session::new(&[ONE, TWO]);
+    let source = s.path("original.pdf");
+    fs::write(&source, "local PDF").unwrap();
+    s.other()
+        .attach("one", &source, &Default::default())
+        .unwrap();
+    let copy = s.path("Library").join(&s.item("one").attachments[0].path);
+    s.keys("D");
+    s.finish_jobs();
+    s.shows("Permanently delete 1 reference?");
+    s.shows("This cannot be undone");
+    s.shows("one Alpha");
+    s.press(KeyCode::Esc);
+    assert!(s.item("one").deleted_at.is_none());
+
+    // Moving the reference to the trash elsewhere makes the review stale.
+    s.keys("D");
+    s.finish_jobs();
+    let target = || [crate::library::recovery::Target::new("one", None)];
+    s.other().trash_many(&target(), true, false).unwrap();
+    s.keys("y");
+    s.finish_jobs();
+    s.shows("revision");
+    assert!(s.item("one").deleted_at.is_some());
+    s.other().trash_many(&target(), false, false).unwrap();
+    s.press(KeyCode::Esc);
+    s.app.refresh();
+
+    s.keys("ggD");
+    s.finish_jobs();
+    s.shows("one Alpha");
+    s.keys("y");
+    s.finish_jobs();
+    s.shows("Permanently deleted 1 reference");
+    assert!(s.other().show("one").is_err());
+    assert!(copy.exists() && source.exists());
+    assert!(s.item("two").deleted_at.is_none());
+    let bibliography = fs::read_to_string(s.path("Library.bib")).unwrap();
+    assert!(!bibliography.contains("{one,") && bibliography.contains("{two,"));
+    s.keys("T");
+    s.shows("Trash is empty");
 }
 
 #[test]

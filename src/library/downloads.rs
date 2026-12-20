@@ -367,13 +367,28 @@ impl Library {
 
     /// Called once at TUI startup, and after accepting new jobs.
     pub fn resume_downloads(&mut self) -> Result<()> {
+        self.resume_downloads_with(|request, file, progress| pdf::fetch(request, file, progress))
+    }
+
+    fn resume_downloads_with<F>(&mut self, mut fetch: F) -> Result<()>
+    where
+        F: FnMut(
+            &pdf::Request<'_>,
+            &mut File,
+            &mut dyn FnMut(&str, u64) -> bool,
+        ) -> std::result::Result<pdf::Success, pdf::Failure>,
+    {
         {
             let _worker = self.worker_lock()?;
             self.clean_stage()?;
         }
         if !self.config.downloads.providers.is_empty() {
             for job in self.downloads()?.into_iter().filter(Download::pending) {
-                self.run_download(&job.item_id)?;
+                match self.run_download_with(&job.item_id, &mut fetch) {
+                    // Permanently deleted while the job was waiting or running.
+                    Err(error) if error.code == "no_download" => {}
+                    result => drop(result?),
+                }
             }
         }
         Ok(())
@@ -648,6 +663,52 @@ mod tests {
             })
         })
         .unwrap();
+    }
+
+    #[test]
+    fn permanently_deleted_references_do_not_hold_up_the_queue() {
+        use crate::library::recovery::{PurgeMode, Target};
+        let (_dir, mut lib, _) = setup();
+        for (key, arxiv) in [("y", "1706.03763"), ("z", "1706.03764")] {
+            let patch = format!(
+                r#"{{"key":"{key}","type":"preprint","title":"Other",
+                    "identifiers":[{{"scheme":"arxiv","value":"{arxiv}"}}]}}"#
+            );
+            lib.add(&Patch::from_json(&patch).unwrap(), false).unwrap();
+            lib.request_download(key, false, false).unwrap();
+        }
+        let mut other = Library::open(lib.paths.clone(), lib.config.clone(), true).unwrap();
+        let mut fetched = vec![];
+        lib.resume_downloads_with(|request, _, progress| {
+            fetched.push(request.arxiv.unwrap().to_string());
+            let cancelled = fetched.len() == 1;
+            if cancelled {
+                // Delete the running job's reference and the next one in the queue.
+                let targets = ["x", "y"].map(|key| {
+                    let item = other.show(key).unwrap();
+                    Target::new(&item.id, Some(item.revision))
+                });
+                let copies = BTreeSet::new();
+                other
+                    .purge_many(&targets, PurgeMode::Confirmed(&copies))
+                    .unwrap();
+                assert!(!progress("first_party", 0));
+            }
+            Err(pdf::Failure {
+                try_extension: false,
+                attempts: vec!["offline".into()],
+                cancelled,
+            })
+        })
+        .unwrap();
+        assert_eq!(fetched, ["1706.03762v3", "1706.03764"]);
+        let left = lib.downloads().unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(
+            (left[0].key.as_str(), left[0].state.as_str()),
+            ("z", "failed")
+        );
+        assert!(!lib.has_download_work().unwrap());
     }
 
     #[test]
