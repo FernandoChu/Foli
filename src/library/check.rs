@@ -150,7 +150,9 @@ impl Library {
         )?;
         bad_index |= orphan;
         let mut files = Vec::new();
-        let mut keys = BTreeSet::new();
+        // Folded key -> owner. Case variants collide between references, but a
+        // reference may keep a former spelling as an alias after a case-only rename.
+        let mut keys = BTreeMap::new();
         for (seq, id) in db::rows(db, "SELECT seq,id FROM items ORDER BY seq", [], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
         })? {
@@ -170,7 +172,10 @@ impl Library {
                 );
             }
             for key in std::iter::once(&item.key).chain(&item.aliases) {
-                if citekey::validate_key(key).is_err() || !keys.insert(key.to_lowercase()) {
+                let owner = keys
+                    .entry(key.to_lowercase())
+                    .or_insert_with(|| item.id.clone());
+                if citekey::validate_key(key).is_err() || *owner != item.id {
                     report.note(
                         "invalid_key",
                         format!("Check citation key {key} for {id}"),

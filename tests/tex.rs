@@ -113,6 +113,10 @@ fn run_lossy(mut command: Command) -> (bool, String) {
 #[ignore = "needs pdflatex, biber and biblatex"]
 fn biblatex_document_compiles_with_aliases() {
     let document = Document::new(include_str!("../samples/biblatex.tex"));
+    // Classic BibTeX would see a case mismatch, so only this document renames by case.
+    document
+        .sandbox
+        .update("sampleAccents", r#"{"key":"SampleAccents"}"#);
     fs::copy(
         document.sandbox.bibliography(),
         document.dir.join("references.bib"),

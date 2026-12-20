@@ -336,6 +336,51 @@ fn renamed_keys_remain_aliases_and_reserved() {
 }
 
 #[test]
+fn a_case_only_rename_keeps_the_former_spelling() {
+    let sandbox = Sandbox::new();
+    // Some providers send titles in capitals, which the key formula copies.
+    let shouting = r#"{"type":"journal_article","title":"THE RISE AND FALL OF PHILOSOPHY",
+        "year":2007,"contributors":[{"family":"Kauppinen"}]}"#;
+    let id = text(&sandbox.add(shouting)["id"]);
+    let old = "kauppinenRISEFALLPHILOSOPHY2007";
+    let new = "kauppinenRiseFallPhilosophy2007";
+    assert_eq!(sandbox.ok(&["show", &id], "")["key"], old);
+    sandbox.update(&id, r#"{"title":"The Rise and Fall of Philosophy"}"#);
+    sandbox.ok(&["regenerate", &id, "--apply"], "");
+
+    let item = sandbox.ok(&["show", old], "");
+    assert_eq!(
+        (&item["key"], &item["aliases"]),
+        (&json!(new), &json!([old]))
+    );
+    assert!(
+        sandbox
+            .read_bibliography()
+            .contains(&format!("ids = {{{old}}}"))
+    );
+    // Both spellings belong to the same reference, so the library is consistent.
+    assert!(sandbox.ok(&["check"], "")["ok"].as_bool().unwrap());
+
+    // Other references still cannot claim either spelling in any capitalization.
+    for key in [old, new, "KAUPPINENrisefallphilosophy2007"] {
+        let input = json!({ "type": "book", "title": "T", "key": key }).to_string();
+        let response = sandbox.run_with(&["add", "--stdin", "--json"], &input);
+        assert_eq!(
+            response.expect_error(4, "key_taken")["error"]["details"]["id"],
+            json!(id)
+        );
+    }
+
+    // An explicit case-only rename back swaps the two spellings.
+    let back = sandbox.update(&id, &json!({ "key": old }).to_string());
+    assert_eq!(
+        (&back["key"], &back["aliases"]),
+        (&json!(old), &json!([new]))
+    );
+    assert!(sandbox.ok(&["check"], "")["ok"].as_bool().unwrap());
+}
+
+#[test]
 fn trash_hides_items_and_restore_brings_them_back() {
     let sandbox = Sandbox::new();
     let key = "ahrensDisplayedCategories2019";
