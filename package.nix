@@ -2,6 +2,8 @@
   lib,
   rustPlatform,
   makeWrapper,
+  pkg-config,
+  sqlite,
   poppler-utils,
   xdg-utils,
   wl-clipboard,
@@ -26,7 +28,11 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ./Cargo.lock;
 
-  nativeBuildInputs = [ makeWrapper ];
+  nativeBuildInputs = [
+    makeWrapper
+    pkg-config
+  ];
+  buildInputs = [ sqlite ];
   nativeCheckInputs = [ poppler-utils ];
 
   # Let the user's PATH take precedence over the bundled helpers.
