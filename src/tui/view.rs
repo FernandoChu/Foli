@@ -13,6 +13,7 @@ use super::app::{
     App, AttachForm, COPY_CHOICES, Columns, Export, Files, Mode, SaveForm, matching_commands,
 };
 use super::editor::{Editor, EditorLayout, FieldId, Prompt};
+use super::help::{Help, Hint, Page, Row, Section, sections};
 use super::input::{Input, columns, fit, pad, split_columns};
 use super::keys::Action;
 use crate::attachments::{FileStatus, authors};
@@ -87,7 +88,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
         }
         Mode::Review(screen) => review(frame, main, screen),
-        Mode::Help { scroll } => help(frame, main, app, scroll),
+        Mode::Help(screen) => help(frame, main, app, screen),
         Mode::Export(export) => preview(frame, main, export),
         Mode::Editor(_) => {}
         _ => library(frame, main, app),
@@ -572,7 +573,15 @@ fn message_line(frame: &mut Frame, area: Rect, app: &App) {
     }
     if let Some(status) = &app.status {
         let style = if status.error { ERROR } else { ACCENT };
-        line(frame, area, 0, styled(fit(&status.text, width), style));
+        return line(frame, area, 0, styled(fit(&status.text, width), style));
+    }
+    if let Mode::Help(help) = &app.mode {
+        let hint = if help.typing {
+            "Searches all pages. One letter shows what that key does. Enter Keep · Esc Clear"
+        } else {
+            "Change keys in ~/.config/foli/keybindings.toml"
+        };
+        line(frame, area, 0, styled(fit(hint, width), DIM));
     }
 }
 
@@ -729,7 +738,25 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
                 ],
             ),
         },
-        Mode::Help { .. } => ("HELP", &[("j/k", "Scroll"), ("Esc", "Close")]),
+        Mode::Help(help) if help.typing => return prompt(frame, area, "/", &help.search),
+        Mode::Help(help) if !help.search.text().is_empty() => (
+            "HELP",
+            &[
+                ("/", "Search"),
+                ("j/k", "Scroll"),
+                ("Esc", "Show all"),
+                ("q", "Close"),
+            ],
+        ),
+        Mode::Help(_) => (
+            "HELP",
+            &[
+                ("Tab", "Next page"),
+                ("/", "Search"),
+                ("j/k", "Scroll"),
+                ("Esc", "Close"),
+            ],
+        ),
         Mode::Copy => ("COPY", &[("", "Choose what to copy"), ("Esc", "Cancel")]),
         Mode::Editor(editor) => (
             "INSERT",
@@ -1222,72 +1249,189 @@ fn save(frame: &mut Frame, area: Rect, form: &SaveForm) {
 
 // ---- Help ----
 
-fn help(frame: &mut Frame, area: Rect, app: &App, scroll: &mut usize) {
-    let width = usize::from(area.width);
-    let heading = |text: &str| styled(format!(" {text}"), ACCENT.add_modifier(Modifier::BOLD));
-    let entry = |keys: &str, text: &str| {
-        Line::from(vec![
-            Span::styled(format!("  {} ", pad(keys, 20)), KEY),
-            Span::styled(fit(text, width.saturating_sub(23)), ACTION),
-        ])
+/// The narrowest and widest column for keys. Longer keys and commands get their own lines.
+const HELP_KEYS: (usize, usize) = (12, 23);
+/// The least width of a help column. Wide terminals fit several.
+const HELP_COLUMN: usize = 66;
+
+fn help(frame: &mut Frame, area: Rect, app: &App, help: &mut Help) {
+    let [header, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    let query = help.search.text().trim();
+    let current = match () {
+        _ if app.trash => "TRASH",
+        _ if app.visual() => "VISUAL",
+        _ => "NORMAL",
     };
-    let mut lines = vec![heading("Library")];
-    for action in Action::ALL {
-        let keys = app.keys.keys(*action);
-        let keys = if keys.is_empty() { "(none)" } else { &keys };
-        lines.push(entry(keys, action.help()));
+    let sections = sections(&app.keys, help.page, query, current);
+    line(frame, header, 0, help_header(help.page, query, &sections));
+
+    let rows = || {
+        let parts = sections.iter().flat_map(|section| &section.parts);
+        parts.flat_map(|part| &part.rows)
+    };
+    let keys = rows().map(|row| columns(&row.keys));
+    let keys = keys.filter(|&keys| keys <= HELP_KEYS.1).max();
+    let keys = keys.unwrap_or(0).max(HELP_KEYS.0);
+
+    let (width, height) = (usize::from(body.width), usize::from(body.height));
+    // As few columns as fit the page, or else as many as fit the terminal.
+    let most = (width / HELP_COLUMN).max(1);
+    let layout = |count: usize| {
+        let width = (width + 1) / count - 1; // with a blank column in between
+        let boxes: Vec<_> = sections
+            .iter()
+            .map(|section| help_box(section, width, keys))
+            .collect();
+        flow(boxes, count)
+    };
+    let tallest = |columns: &[Vec<Line>]| columns.iter().map(Vec::len).max().unwrap_or(0);
+    let shown = (1..most)
+        .map(layout)
+        .find(|columns| tallest(columns) <= height)
+        .unwrap_or_else(|| layout(most));
+
+    help.scroll = help.scroll.min(tallest(&shown).saturating_sub(height));
+    let count = shown.len().max(1) as u16;
+    let width = (body.width + 1) / count;
+    for (index, lines) in shown.into_iter().enumerate() {
+        let x = body.x + index as u16 * width;
+        let column = Rect::new(x, body.y, width.min(body.right() - x), body.height);
+        let visible: Vec<Line> = lines.into_iter().skip(help.scroll).take(height).collect();
+        frame.render_widget(Paragraph::new(visible), column);
     }
-    lines.push(Line::default());
-    lines.push(heading("Editor"));
-    for (keys, text) in [
-        ("Tab, Down, Enter", "Next field"),
-        ("Shift-Tab, Up", "Previous field"),
-        ("Ctrl-S, F2", "Save"),
-        ("Esc", "Cancel; asks first when there are changes"),
-        ("Ctrl-U, Ctrl-K", "Delete to the start or end of the line"),
-        ("Ctrl-W", "Delete a word"),
-    ] {
-        lines.push(entry(keys, text));
+}
+
+/// The pages, or the result of a search in all of them.
+fn help_header(page: Page, query: &str, sections: &[Section]) -> Line<'static> {
+    let mut spans = vec![Span::styled(" Help ", ACCENT.add_modifier(Modifier::BOLD))];
+    if query.is_empty() {
+        for known in Page::ALL {
+            let style = if known == page { REVERSED } else { ACTION };
+            spans.push(Span::raw(" "));
+            spans.push(Span::styled(format!(" {} ", known.title()), style));
+        }
+    } else {
+        let parts = sections.iter().flat_map(|section| &section.parts);
+        let summary = match parts.map(|part| part.rows.len()).sum() {
+            0 => "No matches".to_string(),
+            1 => "1 match".to_string(),
+            count => format!("{count} matches"),
+        };
+        spans.push(Span::raw(format!("{summary} | search: {query}")));
     }
-    lines.push(Line::default());
-    lines.push(heading("Commands"));
-    for (name, arguments, text) in super::app::COMMANDS {
-        let command = format!(":{name} {arguments}");
-        if command.len() > 20 {
-            lines.push(styled(fit(&format!("  {command}"), width), KEY));
-            lines.push(entry("", text));
-        } else {
-            lines.push(entry(&command, text));
+    Line::from(spans)
+}
+
+/// A bordered box. Its title looks like the mode in the bottom line. Subtitles must not look like
+/// keys, so they have another color and stand to the left of them.
+fn help_box(section: &Section, width: usize, keys: usize) -> Vec<Line<'static>> {
+    let inner = width.saturating_sub(2);
+    let rule = |ends: [&'static str; 2], title: &str, style: Style, hint: &Option<Hint>| {
+        let [left, right] = ends;
+        let length = |spans: &[Span]| spans.iter().map(Span::width).sum::<usize>();
+        let mut spans = vec![Span::styled(left, SEPARATOR)];
+        if !title.is_empty() {
+            let room = inner.saturating_sub(4);
+            spans.push(Span::styled(format!(" {} ", fit(title, room)), style));
+        }
+        if let Some(hint) = hint {
+            let hint = help_hint(hint);
+            // Leave it out of narrow boxes instead of cutting it.
+            if length(&spans) + length(&hint) < width {
+                spans.extend(hint);
+            }
+        }
+        let used = length(&spans);
+        let line = "─".repeat(width.saturating_sub(used + 1));
+        spans.push(Span::styled(format!("{line}{right}"), SEPARATOR));
+        Line::from(spans)
+    };
+    const INDENT: &str = "│   ";
+    let room = width.saturating_sub(columns(INDENT) + 1);
+    let row = |content: Vec<Span<'static>>| {
+        let mut spans = vec![Span::styled(INDENT, SEPARATOR)];
+        spans.extend(content);
+        spans.push(Span::styled("│", SEPARATOR));
+        Line::from(spans)
+    };
+    // Without a mode, the only part gives the box its title.
+    let titled = !section.label.is_empty();
+    let first = section.parts.first().map_or("", |part| part.title);
+    let title = if titled { section.label } else { first };
+    let mut lines = vec![rule(["┌", "┐"], title, REVERSED, &section.hint)];
+    for part in &section.parts {
+        if titled && !part.title.is_empty() {
+            lines.push(rule(["├─", "┤"], part.title, BOLD, &part.hint));
+        }
+        for Row { keys: label, text } in &part.rows {
+            let mut label = label.as_str();
+            if columns(label) > keys {
+                for part in wrap(label, room) {
+                    lines.push(row(vec![Span::styled(pad(&part, room), KEY)]));
+                }
+                label = "";
+            }
+            lines.push(row(vec![
+                Span::styled(pad(label, keys), KEY),
+                Span::raw("  "),
+                Span::styled(pad(text, room.saturating_sub(keys + 2)), ACTION),
+            ]));
         }
     }
-    lines.push(Line::default());
-    lines.push(heading("Search"));
-    for (syntax, text) in [
-        (
-            "word \"a phrase\"",
-            "All terms must match; words match prefixes",
-        ),
-        ("author: title: key:", "Search one field"),
-        ("year:1980..1990", "A year or a range"),
-        ("type:book", "Type of reference"),
-        ("doi: arxiv: isbn: pmid:", "Exact identifier"),
-        ("has:pdf has:file", "References with files"),
-        ("tag: collection:", "Tags and collections"),
-        ("note: pdf:", "Markdown notes or indexed PDF text"),
-    ] {
-        lines.push(entry(syntax, text));
-    }
-    lines.push(Line::default());
-    let note = "Change keys in ~/.config/foli/keybindings.toml.";
-    lines.push(styled(fit(&format!(" {note}"), width), DIM));
+    lines.push(rule(["└", "┘"], "", SEPARATOR, &None));
+    lines
+}
 
-    *scroll = (*scroll).min(lines.len().saturating_sub(area.height.into()));
-    let visible: Vec<Line> = lines
-        .into_iter()
-        .skip(*scroll)
-        .take(area.height.into())
-        .collect();
-    frame.render_widget(Paragraph::new(visible), area);
+/// How to get to a mode, such as `press c, :tags or :saved`, to follow its title.
+fn help_hint(hint: &Hint) -> Vec<Span<'static>> {
+    let mut spans = vec![
+        Span::styled("─ ", SEPARATOR),
+        Span::styled(format!("{} ", hint.words), ACTION),
+    ];
+    for (index, key) in hint.keys.iter().enumerate() {
+        if index > 0 {
+            let last = index + 1 == hint.keys.len();
+            spans.push(Span::styled(if last { " or " } else { ", " }, ACTION));
+        }
+        spans.push(Span::styled(crate::text::printable(key), KEY));
+    }
+    if !hint.keys.is_empty() {
+        spans.push(Span::raw(" "));
+    }
+    spans
+}
+
+/// Put boxes into columns in reading order, keeping the tallest column as short as possible.
+fn flow(boxes: Vec<Vec<Line<'static>>>, count: usize) -> Vec<Vec<Line<'static>>> {
+    let fill = |height: usize| {
+        let mut ends = Vec::new();
+        let mut used = 0;
+        for (index, lines) in boxes.iter().enumerate() {
+            if used > 0 && used + lines.len() > height {
+                ends.push(index);
+                used = 0;
+            }
+            used += lines.len();
+        }
+        ends
+    };
+    let total: usize = boxes.iter().map(Vec::len).sum();
+    let least = boxes.iter().map(Vec::len).max().unwrap_or(0);
+    let ends = (least..=total)
+        .map(fill)
+        .find(|ends| ends.len() < count)
+        .unwrap_or_default();
+    let mut columns = vec![Vec::new()];
+    for (index, lines) in boxes.into_iter().enumerate() {
+        if ends.contains(&index) {
+            columns.push(Vec::new());
+        }
+        if let Some(column) = columns.last_mut() {
+            column.extend(lines);
+        }
+    }
+    columns.resize(count, Vec::new());
+    columns
 }
 
 fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {

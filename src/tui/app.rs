@@ -11,6 +11,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use serde::{Deserialize, Serialize};
 
 use super::editor::{Editor, FieldId, Prompt};
+use super::help::Help;
 use super::input::Input;
 use super::jobs::{Done, FileChange, Job, Jobs, Report, crashed};
 use super::keys::{Action, KeyMap, Lookup};
@@ -74,7 +75,7 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "copy",
         "[key|cite|pandoc|text|biblatex|bibtex|csl-json|ris|doi|url|path]",
-        "Copy",
+        "Copy in a format",
     ),
     ("details", "", "Show or hide details"),
     ("edit", "", "Edit the reference"),
@@ -84,13 +85,17 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
         "Preview and export",
     ),
     ("files", "", "List and manage files"),
-    ("help", "", "Show help"),
+    ("help", "[TEXT]", "Show or search this help"),
     ("open", "[NUMBER]", "Open a file"),
     ("quit", "", "Quit"),
     ("refresh", "", "Reload the library"),
     ("search", "[QUERY]", "Search"),
     ("select", "all|none", "Select references"),
-    ("sort", "title|author|year|key|added [desc]", "Sort"),
+    (
+        "sort",
+        "title|author|year|key|added [desc]",
+        "Sort by a column",
+    ),
     ("width", "key|authors auto|hide|N", "Set column width"),
 ];
 
@@ -114,7 +119,7 @@ pub enum Mode {
     Normal,
     Search { input: Input, previous: String },
     Command { input: Input },
-    Help { scroll: usize },
+    Help(Help),
     Copy,
     Editor(Box<Editor>),
     Review(Box<Review>),
@@ -701,6 +706,11 @@ impl App {
                 input.insert(text.trim_end_matches(['\r', '\n']));
                 self.mode = Mode::Command { input };
             }
+            Mode::Help(mut help) if help.typing => {
+                help.search.insert(text.trim_end_matches(['\r', '\n']));
+                help.scroll = 0;
+                self.mode = Mode::Help(help);
+            }
             Mode::Normal if dropped_pdf(text) => self.import_input(text),
             Mode::Review(screen) => self.paste_review(screen, text),
             Mode::Editor(editor)
@@ -768,7 +778,7 @@ impl App {
             Mode::Normal => self.normal_key(key),
             Mode::Search { input, previous } => self.search_key(input, previous, key),
             Mode::Command { input } => self.command_key(input, key),
-            Mode::Help { scroll } => self.help_key(scroll, key),
+            Mode::Help(help) => self.help_key(help, key),
             Mode::Copy => self.copy_key(key),
             Mode::Review(screen) => self.review_key(screen, key),
             Mode::Editor(editor) => self.editor_key(editor, key),
@@ -914,7 +924,7 @@ impl App {
                     input: Input::default(),
                 }
             }
-            Action::Help => self.mode = Mode::Help { scroll: 0 },
+            Action::Help => self.mode = Mode::Help(Help::default()),
             Action::Quit => self.quit = true,
         }
     }
@@ -1018,6 +1028,7 @@ impl App {
                 | "then"
                 | "doi"
                 | "width"
+                | "help"
         );
         if !rest.is_empty() && !takes_argument {
             return self.error(format!(":{name} takes no argument"));
@@ -1078,7 +1089,7 @@ impl App {
             "files" => self.run(Action::Files),
             "open" => self.open_file((!rest.is_empty()).then_some(rest)),
             "details" => self.run(Action::Details),
-            "help" => self.run(Action::Help),
+            "help" => self.mode = Mode::Help(Help::new(rest)),
             "refresh" => self.run(Action::Refresh),
             "quit" | "q" => self.quit = true,
             "search" => {
@@ -1140,16 +1151,47 @@ impl App {
         }
     }
 
-    fn help_key(&mut self, scroll: usize, key: KeyEvent) {
-        let scroll = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => scroll + 1,
-            KeyCode::Char('k') | KeyCode::Up => scroll.saturating_sub(1),
-            KeyCode::PageDown | KeyCode::Char(' ') => scroll + 10,
-            KeyCode::PageUp => scroll.saturating_sub(10),
+    /// The search works like the one in the library: `Enter` keeps it and `Esc` clears it.
+    fn help_key(&mut self, mut help: Help, key: KeyEvent) {
+        let searching = !help.search.text().is_empty();
+        match key.code {
+            // The view clamps scrolling to the matches.
+            KeyCode::Down => help.scroll += 1,
+            KeyCode::Up => help.scroll = help.scroll.saturating_sub(1),
+            KeyCode::PageDown => help.scroll += 10,
+            KeyCode::PageUp => help.scroll = help.scroll.saturating_sub(10),
+            KeyCode::Esc if help.typing || searching => {
+                help = Help {
+                    page: help.page,
+                    ..Help::default()
+                }
+            }
+            KeyCode::Enter if help.typing => help.typing = false,
+            _ if help.typing => {
+                let before = help.search.text().to_string();
+                help.search.key(key);
+                if help.search.text() != before {
+                    help.scroll = 0;
+                }
+            }
+            KeyCode::Char('/') => help.typing = true,
+            // A search covers all pages.
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Right | KeyCode::Left if !searching => {
+                help.scroll = 0;
+                help.page = match key.code {
+                    KeyCode::Tab | KeyCode::Right => help.page.next(),
+                    _ => help.page.previous(),
+                };
+            }
+            KeyCode::Char('g') | KeyCode::Home => help.scroll = 0,
+            KeyCode::Char('G') | KeyCode::End => help.scroll = usize::MAX / 2,
+            KeyCode::Char('j') => help.scroll += 1,
+            KeyCode::Char('k') => help.scroll = help.scroll.saturating_sub(1),
+            KeyCode::Char(' ') => help.scroll += 10,
             KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q' | '?') => return,
-            _ => scroll,
-        };
-        self.mode = Mode::Help { scroll };
+            _ => {}
+        }
+        self.mode = Mode::Help(help);
     }
 
     // ---- Copying ----

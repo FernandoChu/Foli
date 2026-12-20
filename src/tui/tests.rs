@@ -1288,6 +1288,127 @@ fn markdown_editor_and_saved_views_keep_input_and_sort_state() {
 }
 
 #[test]
+fn help_separates_modes_commands_and_search_terms() {
+    let mut s = Session::new(&[ONE]);
+    s.keys("?");
+    s.shows(" Help   Keys   Commands   Search terms");
+    s.shows("┌ NORMAL ─ Foli starts here ──");
+    s.shows("├─ Move ──");
+    s.shows("├─ Find and view ──");
+    // Subtitles differ from keys in both color and position.
+    let screen = s.screen();
+    let find = |text: &str| {
+        let mut lines = screen.lines().enumerate();
+        let (y, line) = lines.find(|(_, line)| line.contains(text)).unwrap();
+        let x = line[..line.find(text).unwrap()].chars().count();
+        (x as u16, y as u16)
+    };
+    let (subtitle, key) = (find("Move ──"), find("j, Down"));
+    assert!(subtitle.0 < key.0);
+    let buffer = s.terminal.backend().buffer();
+    assert_ne!(buffer[subtitle].fg, buffer[key].fg);
+    s.shows(" HELP  Tab Next page · / Search · j/k Scroll · Esc Close");
+    assert!(!s.screen().contains(":sort"));
+    // The last row is reachable and scrolling stops there.
+    s.keys("G");
+    s.shows("┌ HELP ─");
+    s.keys("k");
+    let before = s.screen();
+    s.keys("jjjk");
+    s.screen();
+    assert_ne!(before, s.screen());
+    s.keys("G");
+    s.press(KeyCode::Tab);
+    s.shows("┌ Search and sort ─");
+    s.shows(":sort title|author|year|key|added [desc]");
+    assert!(!s.screen().contains("NORMAL"));
+    s.press(KeyCode::Tab);
+    s.shows("year:1980..1990");
+    s.press(KeyCode::BackTab);
+    s.shows("┌ Search and sort ─");
+    s.press(KeyCode::Esc);
+    s.shows(" NORMAL ");
+
+    // The mode that help was opened from comes first.
+    s.keys("v?");
+    s.shows("┌ VISUAL ─ press v ──");
+    s.shows("Extend or shrink the range");
+    assert!(!s.screen().contains("├─ Select a range"));
+    s.press(KeyCode::Esc);
+    s.press(KeyCode::Esc);
+    s.keys("T?");
+    s.shows("┌ TRASH ─ press T ──");
+}
+
+#[test]
+fn help_search_covers_every_page() {
+    let mut s = Session::new(&[ONE]);
+    s.keys("?");
+    s.press(KeyCode::Tab);
+    s.keys("/quick");
+    s.shows("No matches | search: quick");
+    for _ in 0.."ck".len() {
+        s.press(KeyCode::Backspace);
+    }
+    s.keys("t");
+    s.shows("2 matches | search: quit");
+    s.shows("┌ NORMAL ─");
+    s.shows("┌ COMMANDS ──");
+    s.shows("├─ Foli ──");
+    s.control('u');
+    s.app.handle(Event::Paste("D\n".into()));
+    s.shows("4 matches | search: D");
+    s.shows("┌ FILES ─ press f ──");
+    s.press(KeyCode::Enter);
+    s.shows(" HELP  / Search · j/k Scroll · Esc Show all · q Close");
+    s.press(KeyCode::Esc);
+    s.shows("┌ Search and sort ─");
+    s.press(KeyCode::Esc);
+    s.shows(" NORMAL ");
+
+    s.keys(":help download");
+    s.press(KeyCode::Enter);
+    s.shows("search: download");
+    s.shows(":download [first_party|scihub]");
+    s.keys("q");
+    assert!(matches!(s.app.mode, Mode::Normal));
+    assert!(!s.app.quit);
+}
+
+#[test]
+fn help_uses_the_width_of_the_terminal_without_cutting_descriptions() {
+    let mut s = Session::new(&[ONE]);
+    s.keys("?");
+    for (width, height) in [(66, 160), (134, 100), (200, 60)] {
+        s.terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        for _ in 0..3 {
+            let screen = s.screen();
+            let body = screen.lines().take(usize::from(height) - 2);
+            assert!(!body.clone().any(|line| line.contains('…')), "{screen}");
+            if screen.contains("NORMAL") {
+                assert!(screen.contains("─ press n, R or :formula ─"), "{screen}");
+                assert!(
+                    screen.contains("┌ BROWSE ─ press c, :tags or :saved ─"),
+                    "{screen}"
+                );
+            }
+            let count = |c| {
+                body.clone()
+                    .flat_map(str::chars)
+                    .filter(|&x| x == c)
+                    .count()
+            };
+            assert!(count('┌') > 2 && count('┌') == count('┘'), "{screen}");
+            s.press(KeyCode::Tab);
+        }
+    }
+    s.terminal = Terminal::new(TestBackend::new(40, 10)).unwrap();
+    s.shows("├─ Move ──");
+    s.keys("/copy");
+    s.shows("search: copy");
+}
+
+#[test]
 fn guide_distinguishes_keys_actions_and_separators_across_modes() {
     use ratatui::style::{Color, Modifier};
     let mut s = Session::new(&[ONE]);

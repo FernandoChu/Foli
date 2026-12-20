@@ -61,7 +61,12 @@ foli
 
 Run `foli` in a terminal of at least 40×10 characters. A size of 80×24 or more is comfortable. The bottom line
 shows shortcuts for the current screen. Each bold cyan key precedes its action. A trailing `…`
-means more shortcuts are available. Press `?` in the library for the full list.
+means more shortcuts are available.
+
+Press `?` in the library for help. It lists the keys of each mode and how to enter it. Modes are
+named as in the bottom line, and the current one comes first. `Tab` switches to the commands and the search terms. Press `/` and
+type to search all pages, for example `/pdf`. One letter shows what that key does in every mode.
+`Enter` keeps the search and `Esc` clears it. `:help TEXT` searches directly.
 
 | Key | Action |
 | --- | --- |

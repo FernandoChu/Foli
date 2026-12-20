@@ -2,6 +2,7 @@
 
 mod app;
 mod editor;
+mod help;
 mod input;
 mod jobs;
 mod keys;
