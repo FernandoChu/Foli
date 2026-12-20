@@ -84,6 +84,7 @@ text_enum!(RelationType {
     IsVersionOf => "is_version_of",
     IsTranslationOf => "is_translation_of",
     IsSupplementTo => "is_supplement_to",
+    IsCorrectionOf => "is_correction_of",
     IsRelatedTo => "is_related_to",
 });
 
@@ -223,6 +224,13 @@ pub struct Relation {
     pub target_key: String,
 }
 
+/// An active item pointing here through is_correction_of. Derived on read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Correction {
+    pub id: String,
+    pub key: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Override {
     pub latex: String,
@@ -323,6 +331,8 @@ pub struct Item {
     pub contributors: Vec<Contributor>,
     pub identifiers: Vec<Identifier>,
     pub relations: Vec<Relation>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub corrections: Vec<Correction>,
     pub overrides: BTreeMap<TextField, Override>,
     pub extra: Map<String, Value>,
     /// Read-only here: attachment operations store these, not `save`.
@@ -347,6 +357,7 @@ impl Item {
             contributors: Vec::new(),
             identifiers: Vec::new(),
             relations: Vec::new(),
+            corrections: Vec::new(),
             overrides: BTreeMap::new(),
             extra: Map::new(),
             attachments: Vec::new(),

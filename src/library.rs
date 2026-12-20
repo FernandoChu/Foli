@@ -19,7 +19,8 @@ use crate::db::{self, LibraryLock};
 use crate::error::{Error, Kind, Result, Warning};
 use crate::fsutil::{self, MANAGED_HEADER};
 use crate::model::{
-    Attachment, Contributor, Identifier, Item, ItemType, Override, Patch, Relation, TextField,
+    Attachment, Contributor, Correction, Identifier, Item, ItemType, Override, Patch, Relation,
+    RelationType, TextField,
 };
 use crate::search;
 
@@ -173,13 +174,11 @@ impl Library {
         if selectors.is_empty() {
             return bib::render(&active_items(&snapshot)?, format);
         }
-        let mut items = BTreeMap::new(); // sorted by key, without repeats
-        for selector in selectors {
-            let item = load(&snapshot, &resolve(&snapshot, selector)?)?;
-            require_active(&item)?;
-            items.insert(item.key.clone(), item);
-        }
-        bib::render(&items.into_values().collect::<Vec<_>>(), format)
+        let ids = selectors
+            .iter()
+            .map(|s| resolve(&snapshot, s))
+            .collect::<Result<_>>()?;
+        render_selection(&snapshot, ids, format)
     }
 
     /// Run every automatic export now, whether or not one is pending.
@@ -230,6 +229,40 @@ impl Library {
                 }
             }
             finish_change(connection, &before, item, &key, warnings)
+        })
+    }
+
+    /// Change one link without replacing the correction's other relations.
+    pub fn set_correction(
+        &mut self,
+        original: &str,
+        correction: &str,
+        remove: bool,
+        if_revision: Option<i64>,
+        dry_run: bool,
+    ) -> Result<Outcome<Changed>> {
+        self.mutate(dry_run, |connection| {
+            let original = load(connection, &resolve(connection, original)?)?;
+            let before = load(connection, &resolve(connection, correction)?)?;
+            require_revision(&before, if_revision)?;
+            require_active(&before)?;
+            require_active(&original)?;
+            if original.id == before.id {
+                return Err(Error::invalid("an item cannot correct itself"));
+            }
+            let mut item = before.clone();
+            let link = Relation {
+                relation: RelationType::IsCorrectionOf,
+                target: original.id,
+                target_key: original.key,
+            };
+            if remove {
+                item.relations.retain(|r| r != &link);
+            } else {
+                item.relations.push(link);
+                sort_relations(&mut item.relations);
+            }
+            finish_change(connection, &before, item, &before.key, Vec::new())
         })
     }
 
@@ -979,6 +1012,26 @@ fn save(connection: &Connection, item: &Item, key: &str) -> Result<()> {
             params![item.id, relation.relation, relation.target],
         )?;
     }
+    // Check after writing so merges that redirect incoming links are covered too.
+    if item
+        .relations
+        .iter()
+        .any(|r| r.relation == RelationType::IsCorrectionOf)
+    {
+        let cycle: bool = connection.query_row(
+            "WITH RECURSIVE originals(id) AS (
+                SELECT target_id FROM item_relations WHERE source_id = ?1 AND type = ?2
+                UNION
+                SELECT r.target_id FROM item_relations r JOIN originals o ON r.source_id = o.id
+                WHERE r.type = ?2
+             ) SELECT EXISTS(SELECT 1 FROM originals WHERE id = ?1)",
+            params![item.id, RelationType::IsCorrectionOf],
+            |row| row.get(0),
+        )?;
+        if cycle {
+            return Err(Error::invalid("correction links cannot form a cycle"));
+        }
+    }
 
     for (table, values) in [
         ("item_tags", &item.organization.tags),
@@ -1023,6 +1076,27 @@ fn index(connection: &Connection, item: &Item) -> Result<()> {
         ],
     )?;
     Ok(())
+}
+
+/// Follow incoming correction links only. A correction may itself have corrections,
+/// or be shared by several selected works. Keep the bibliography sorted by key.
+fn render_selection(
+    connection: &Connection,
+    mut ids: Vec<String>,
+    format: Format,
+) -> Result<Rendered> {
+    let mut seen = BTreeSet::new();
+    let mut items = Vec::new();
+    while let Some(id) = ids.pop() {
+        if seen.insert(id.clone()) {
+            let item = load(connection, &id)?;
+            require_active(&item)?;
+            ids.extend(item.corrections.iter().map(|c| c.id.clone()));
+            items.push(item);
+        }
+    }
+    items.sort_by(|a, b| a.key.cmp(&b.key));
+    bib::render(&items, format)
 }
 
 fn active_items(connection: &Connection) -> Result<Vec<Item>> {
@@ -1072,6 +1146,7 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
                 contributors: Vec::new(),
                 identifiers: Vec::new(),
                 relations: Vec::new(),
+                corrections: Vec::new(),
                 overrides: BTreeMap::new(),
                 extra,
                 attachments: Vec::new(),
@@ -1152,6 +1227,21 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
         },
     )?;
     sort_relations(&mut item.relations);
+    item.corrections = db::rows(
+        connection,
+        "SELECT i.id, k.key FROM item_relations r
+         JOIN items i ON i.id = r.source_id
+         JOIN citation_keys k ON k.item_id = i.id AND k.is_primary = 1
+         WHERE r.target_id = ?1 AND r.type = ?2 AND i.deleted_at IS NULL
+         ORDER BY i.issued NULLS LAST, k.key",
+        params![id, RelationType::IsCorrectionOf],
+        |row| {
+            Ok(Correction {
+                id: row.get(0)?,
+                key: row.get(1)?,
+            })
+        },
+    )?;
     let overrides = db::rows(
         connection,
         "SELECT field, latex, snapshot FROM latex_overrides WHERE item_id = ?1",

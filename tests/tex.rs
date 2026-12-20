@@ -134,6 +134,43 @@ fn biblatex_document_compiles_with_aliases() {
 }
 
 #[test]
+#[ignore = "needs pdflatex, biber and biblatex"]
+fn citing_only_the_original_includes_its_correction() {
+    let document = Document::new(
+        r"\documentclass{article}
+\usepackage[backend=biber,style=numeric]{biblatex}
+\addbibresource{references.bib}
+\begin{document}
+\cite{original}
+\printbibliography
+\end{document}",
+    );
+    let s = &document.sandbox;
+    s.add(r#"{"type":"journal_article","key":"original","title":"Original work"}"#);
+    s.add(r#"{"type":"journal_article","key":"fix","title":"Published correction"}"#);
+    s.ok(&["correction", "original", "fix"], "");
+    let path = document.dir.join("references.bib");
+    s.ok(
+        &[
+            "export",
+            "--id",
+            "original",
+            "--output",
+            path.to_str().unwrap(),
+        ],
+        "",
+    );
+    document.latex();
+    document.tool("biber", &["main"]);
+    document.latex();
+    document.latex();
+    document.assert_resolved();
+    let bbl = document.read("main.bbl");
+    assert!(bbl.contains("Published correction"));
+    assert!(bbl.contains(r"\field{related}"));
+}
+
+#[test]
 #[ignore = "needs pdflatex and bibtex"]
 fn bibtex_document_compiles() {
     let document = Document::new(include_str!("../samples/bibtex.tex"));

@@ -123,6 +123,90 @@ fn each_type_maps_to_both_formats() {
 }
 
 #[test]
+fn corrections_follow_the_original_in_selections_and_automatic_collections() {
+    let s = Sandbox::new();
+    s.configure("[[exports]]\ncollection='Thesis'\nformat='biblatex'\npath='~/thesis.bib'");
+    s.add(
+        r#"{"type":"journal_article","key":"paper","title":"Original","collections":["Thesis"]}"#,
+    );
+    s.add(
+        r#"{"type":"journal_article","key":"other","title":"Other",
+        "relations":[{"type":"is_related_to","target":"paper"}]}"#,
+    );
+    for (key, year) in [("a", 1990), ("b", 1987), ("z", 1987)] {
+        s.add(
+            &json!({"type":"journal_article","key":key,"title":"Correction","year":year,
+            "relations":[{"type":"is_correction_of","target":"paper"}]})
+            .to_string(),
+        );
+    }
+    let export = || s.run(&["export", "--id", "paper"]).expect(0).stdout;
+    let selected = export();
+    assert!(selected.contains("related = {b,z,a},\n  relatedtype = {erratum},"));
+    assert_eq!(selected.matches("@article{").count(), 4);
+    assert!(!selected.contains("other"));
+    for args in [
+        &["export", "--collection", "Thesis"][..],
+        &["export", "--id", "paper", "--id", "z"],
+    ] {
+        assert_eq!(s.run(args).expect(0).stdout, selected);
+    }
+    let auto = || std::fs::read_to_string(s.home().join("thesis.bib")).unwrap();
+    assert_eq!(auto(), format!("{HEADER}{selected}"));
+    let alone = s.run(&["export", "--id", "a"]).expect(0).stdout;
+    assert_eq!(alone.matches("@article{").count(), 1);
+    assert!(!alone.contains("related"));
+    let bibtex = s
+        .run(&["export", "--id", "paper", "--format", "bibtex", "--json"])
+        .expect(0)
+        .json();
+    let text = bibtex["data"]["content"].as_str().unwrap();
+    assert_eq!(text.matches("@article{").count(), 4);
+    assert!(!text.contains("related"));
+    assert_eq!(bibtex["warnings"][0]["code"], "correction_not_linked");
+    s.ok(&["trash", "b"], "");
+    assert!(auto().contains("related = {z,a}"));
+    assert!(!export().contains("@article{b,"));
+    s.ok(&["restore", "b"], "");
+    s.update("b", r#"{"key":"new"}"#);
+    assert!(auto().contains("related = {new,z,a}"));
+    assert_eq!(s.ok(&["show", "paper"], "")["corrections"][0]["key"], "new");
+}
+
+#[test]
+fn correction_command_preserves_other_links_and_rejects_cycles() {
+    let s = Sandbox::new();
+    s.add(r#"{"type":"journal_article","key":"work","title":"Original"}"#);
+    let correction = s.add(
+        r#"{"type":"journal_article","key":"fix","title":"Correction",
+        "relations":[{"type":"is_related_to","target":"work"}]}"#,
+    );
+    let link = ["correction", "work", "fix"];
+    s.ok(&["correction", "work", "fix", "--dry-run"], "");
+    assert!(!s.read_bibliography().contains("related"));
+    assert_eq!(s.ok(&link, "")["changed"], true);
+    assert_eq!(s.ok(&link, "")["changed"], false);
+    assert!(s.read_bibliography().contains("related = {fix}"));
+    s.run(&["correction", "fix", "work", "--json"])
+        .expect_error(2, "invalid_input");
+    s.run(&["correction", "work", "work", "--json"])
+        .expect_error(2, "invalid_input");
+    s.run(&[
+        "correction",
+        "work",
+        "fix",
+        "--remove",
+        "--if-revision",
+        "1",
+        "--json",
+    ])
+    .expect_error(4, "stale_revision");
+    let removed = s.ok(&["correction", "work", "fix", "--remove"], "");
+    assert_eq!(removed["relations"], correction["relations"]);
+    assert!(!s.read_bibliography().contains("related"));
+}
+
+#[test]
 fn output_is_sorted_and_repeatable() {
     let sandbox = Sandbox::new();
     for key in ["c", "a", "b"] {

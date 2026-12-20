@@ -18,7 +18,7 @@ use super::input::{Input, columns, fit, pad, split_columns};
 use super::keys::Action;
 use crate::attachments::{FileStatus, authors};
 use crate::config::Format;
-use crate::model::{Item, Role, TextField};
+use crate::model::{Item, RelationType, Role, TextField};
 
 const ACCENT: Style = Style::new().fg(Color::Cyan);
 const KEY: Style = ACCENT.add_modifier(Modifier::BOLD);
@@ -457,6 +457,23 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
     let org = &item.organization;
     let mut facts = vec![
         ("Authors", people(Role::Author)),
+        (
+            "Corrections",
+            item.corrections
+                .iter()
+                .map(|c| c.key.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        (
+            "Corrects",
+            item.relations
+                .iter()
+                .filter(|r| r.relation == RelationType::IsCorrectionOf)
+                .map(|r| r.target_key.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
         ("Editors", people(Role::Editor)),
         ("Translators", people(Role::Translator)),
         ("Tags", org.tags.join(", ")),
@@ -1188,7 +1205,7 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
 
 fn preview(frame: &mut Frame, area: Rect, export: &mut Export) {
     let width = usize::from(area.width);
-    let scope = match export.selection.len() {
+    let scope = match export.count {
         _ if export.all => "the whole library".to_string(),
         1 => "1 reference".to_string(),
         count => format!("{count} references"),
@@ -1252,7 +1269,7 @@ fn save(frame: &mut Frame, area: Rect, form: &SaveForm) {
 // ---- Help ----
 
 /// The narrowest and widest column for keys. Longer keys and commands get their own lines.
-const HELP_KEYS: (usize, usize) = (12, 23);
+const HELP_KEYS: (usize, usize) = (12, 19);
 /// The least width of a help column. Wide terminals fit several.
 const HELP_COLUMN: usize = 66;
 

@@ -98,6 +98,11 @@ impl List {
 pub enum Task {
     Bulk(Vec<Target>, Box<crate::model::Patch>),
     Note(Target, String),
+    Correction {
+        original: String,
+        correction: String,
+        remove: bool,
+    },
     SaveSearch(crate::library::organize::SavedSearch),
     RemoveSearch(String),
     Index(Vec<String>),
@@ -135,6 +140,7 @@ impl Task {
             Self::Backup
                 | Self::Bulk(..)
                 | Self::Note(..)
+                | Self::Correction { .. }
                 | Self::Index(_)
                 | Self::SaveSearch(_)
                 | Self::RemoveSearch(_)
@@ -167,6 +173,25 @@ impl Task {
                     format!("Updated {count} reference(s)"),
                     outcome.export_error,
                 )
+            }
+            Self::Correction {
+                original,
+                correction,
+                remove,
+            } => {
+                let outcome =
+                    library.set_correction(&original, &correction, remove, None, false)?;
+                let verb = match (remove, outcome.value.changed) {
+                    (true, true) => "Unlinked correction",
+                    (true, false) => "No correction link for",
+                    (false, true) => "Linked correction",
+                    (false, false) => "Already linked correction",
+                };
+                let mut message = format!("{verb} {}", outcome.value.item.key);
+                if let Some(warning) = outcome.warnings.first() {
+                    message.push_str(&format!(". {}", warning.message));
+                }
+                done(message, outcome.export_error)
             }
             Self::Note(target, text) => {
                 let patch = crate::model::Patch {

@@ -141,10 +141,5 @@ pub(super) fn render_collection(db: &Connection, name: &str, format: Format) -> 
         ..Default::default()
     };
     let ids = search::matching(db, &format!("collection:\"{name}\""), &options)?;
-    let mut items = ids
-        .iter()
-        .map(|id| load(db, id))
-        .collect::<Result<Vec<_>>>()?;
-    items.sort_by(|a, b| a.key.cmp(&b.key));
-    bib::render(&items, format)
+    render_selection(db, ids, format)
 }

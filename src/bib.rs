@@ -13,6 +13,7 @@ use crate::model::{
 
 #[derive(Debug)]
 pub struct Rendered {
+    pub count: usize,
     pub text: String,
     pub warnings: Vec<Warning>,
 }
@@ -28,6 +29,7 @@ pub fn render(items: &[Item], format: Format) -> Result<Rendered> {
     };
     if let Some(serialize) = serialize {
         return Ok(Rendered {
+            count: items.len(),
             text: serialize(items),
             warnings: vec![],
         });
@@ -59,7 +61,11 @@ pub fn render(items: &[Item], format: Format) -> Result<Rendered> {
         }
         text.push_str(&Entry::new(item, format).finish(&mut warnings));
     }
-    Ok(Rendered { text, warnings })
+    Ok(Rendered {
+        count: items.len(),
+        text,
+        warnings,
+    })
 }
 
 struct Entry<'a> {
@@ -117,6 +123,28 @@ impl<'a> Entry<'a> {
         }
         self.text(Some("abstract"), TextField::Abstract);
         let entry_type = self.entry_type_and_extra();
+        if !item.corrections.is_empty() {
+            if biblatex {
+                let keys = item
+                    .corrections
+                    .iter()
+                    .map(|c| c.key.as_str())
+                    .collect::<Vec<_>>();
+                self.braced("related", &keys.join(","));
+                self.braced("relatedtype", "erratum");
+            } else {
+                for correction in &item.corrections {
+                    warnings.push(Warning::new(
+                        "correction_not_linked",
+                        format!(
+                            "BibTeX cannot link {} to its correction {}. Cite both keys.",
+                            item.key, correction.key
+                        ),
+                        &correction.id,
+                    ));
+                }
+            }
+        }
 
         self.report(warnings);
         let mut text = format!("@{entry_type}{{{},\n", item.key);

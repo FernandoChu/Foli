@@ -430,6 +430,8 @@ const TOPICS: &[Group] = &[
                 Command("doi"),
                 Command("edit"),
                 Command("note"),
+                Command("correction"),
+                Command("remove-correction"),
                 Command("fetch"),
                 Command("bulk"),
                 Command("formula"),

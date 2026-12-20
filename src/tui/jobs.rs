@@ -333,8 +333,14 @@ fn run(job: Job, paths: Paths, config: Config) -> Done {
         Job::CopyEntries { ids, format } => Done::Finished(
             open(false)
                 .and_then(|library| library.export(&ids, format))
-                .and_then(|rendered| launch::copy(&config, &paths, &rendered.text))
-                .map(|()| format!("Copied {} bibliography entries", ids.len())),
+                .and_then(|rendered| {
+                    launch::copy(&config, &paths, &rendered.text)?;
+                    let mut message = format!("Copied {} bibliography entries", rendered.count);
+                    if let Some(warning) = rendered.warnings.first() {
+                        message.push_str(&format!(". {}", warning.message));
+                    }
+                    Ok(message)
+                }),
         ),
         Job::Render {
             request,

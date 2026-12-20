@@ -37,6 +37,12 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("tags", "", "Browse tags"),
     ("collections", "", "Browse collections"),
     ("note", "", "Edit Markdown notes"),
+    ("correction", "KEY", "Link a correction to this work"),
+    (
+        "remove-correction",
+        "KEY",
+        "Unlink a correction from this work",
+    ),
     ("bulk", "JSON", "Apply a metadata patch to the selection"),
     ("save-search", "NAME", "Save the current search and sort"),
     ("load-search", "NAME", "Open a saved search"),
@@ -163,8 +169,9 @@ pub struct Files {
 
 #[derive(Debug)]
 pub struct Export {
-    /// Shown when `all` is off.
     pub selection: Vec<String>,
+    /// Includes automatically added corrections once the preview is ready.
+    pub count: usize,
     pub all: bool,
     pub format: Format,
     request: u64,
@@ -577,6 +584,7 @@ impl App {
                 {
                     match result {
                         Ok(rendered) => {
+                            export.count = rendered.count;
                             export.lines =
                                 Some(Ok(rendered.text.lines().map(str::to_string).collect()));
                             export.text = rendered.text;
@@ -1021,6 +1029,8 @@ impl App {
                 | "untag"
                 | "collect"
                 | "uncollect"
+                | "correction"
+                | "remove-correction"
                 | "bulk"
                 | "save-search"
                 | "load-search"
@@ -1038,8 +1048,9 @@ impl App {
         match name {
             "" => {}
             "collections" | "tags" | "saved" | "note" | "tag" | "untag" | "collect"
-            | "uncollect" | "bulk" | "save-search" | "load-search" | "delete-search" | "fuzzy"
-            | "full-text" | "then" | "index-pdf" | "doi" => {
+            | "correction" | "remove-correction" | "uncollect" | "bulk" | "save-search"
+            | "load-search" | "delete-search" | "fuzzy" | "full-text" | "then" | "index-pdf"
+            | "doi" => {
                 if let Err(e) = self.organize(name, rest) {
                     self.error(e.message)
                 }
@@ -1658,6 +1669,7 @@ impl App {
             return self.info("Nothing to export");
         }
         let mut export = Box::new(Export {
+            count: selection.len(),
             selection,
             all: false,
             format,
@@ -1675,6 +1687,7 @@ impl App {
     fn render(&mut self, export: &mut Export) {
         self.requests += 1;
         export.request = self.requests;
+        export.count = export.selection.len();
         export.lines = None;
         export.warnings.clear();
         export.scroll = 0;

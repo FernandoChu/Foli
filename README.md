@@ -3,7 +3,7 @@
 Foli is a personal reference manager for Linux with an interactive terminal interface and a CLI.
 Look up records by DOI, arXiv ID, ISBN or PMID, organize collections and attachments, and maintain a
 BibLaTeX or BibTeX file. Identifier lookup, metadata refresh and PDF retrieval need a network connection.
-[PLAN.md](PLAN.md) tracks the milestones. See [PDF downloads](#pdf-downloads) for provider settings.
+See [PDF downloads](#pdf-downloads) for provider settings.
 
 ## Run with Nix
 
@@ -112,8 +112,9 @@ changes, choose **Discard**, **Save** or **Back** beside the prompt. Mouse captu
 leave the reference editor.
 
 In the editor, write names as `Family, Given`, `Family, Given, Jr.` or `{Organization}`, separated by
-`;`. A hint shows how the names are read. Relations, LaTeX overrides of fields other than the title
-and less common `extra` data can only be changed with `foli update`.
+`;`. A hint shows how the names are read. Use `:correction KEY` on the original work to
+[link a published correction](#published-corrections). Other relations, LaTeX overrides of
+fields other than the title and less common `extra` data can only be changed with `foli update`.
 
 Changes made by the CLI or another window appear within about half a second. If a reference changes
 while you are editing it, your text stays and saving asks whether to combine both versions. Fields
@@ -465,6 +466,37 @@ Unrecognized entry types use the closest Foli type. Undefined macros remain lite
 not expanded and `ids` does not register extra aliases. Some formatting in fields such as
 `note` and `series` is lost on export. Check the warnings and use `history` for the original text.
 Review imported TeX before compiling it, particularly when the bibliography came from someone else.
+
+### Published corrections
+
+If several Foli installations share a library, upgrade each of them before linking
+corrections. Older builds cannot read references with the new `is_correction_of` relation.
+
+Keep the original and its correction as separate references. To link them, give the original
+key first and the correction key second.
+
+```sh
+foli correction streetFibrationsBicategories1980 streetCorrectionFibrationsBicategories1987
+foli export --id streetFibrationsBicategories1980
+```
+
+In the TUI, move to the original work and run `:correction KEY` with the correction's key.
+The details panel shows **Corrections** on the original and **Corrects** on the correction.
+Use `:remove-correction KEY` or `foli correction ORIGINAL CORRECTION --remove` to unlink them.
+Both references and all other relations are preserved.
+
+Foli stores an `is_correction_of` relation on the correction, targeting the original.
+You can also supply it in the `relations` list for `add` or `update`. The `correction` command
+edits just that link. Its `--if-revision` option checks the correction's revision.
+
+Exporting a work includes its active corrections once each, even outside the selected
+collection. Exporting just the correction leaves out the original. Generic `is_related_to`
+links never expand an export. Citation commands still use only the requested keys.
+
+BibLaTeX exports put the correction keys in the original's `related` field in publication
+order, with `relatedtype = {erratum}`. With Biber and a style that prints related entries,
+citing the original prints its corrections alongside it. Classic BibTeX exports include
+both records and warn you to cite both keys. CSL-JSON, RIS and text list separate records.
 
 ## Recovery
 

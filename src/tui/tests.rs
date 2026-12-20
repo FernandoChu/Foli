@@ -410,6 +410,32 @@ fn secondary_columns_are_dim_except_in_highlighted_rows() {
 }
 
 #[test]
+fn link_and_unlink_a_correction_from_the_original() {
+    let mut s = Session::new(&[ONE, TWO]);
+    s.keys(":correction two");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    s.shows("Corrections   two");
+    s.keys("j");
+    s.shows("Corrects      one");
+    s.keys("kx");
+    s.finish_jobs();
+    s.shows("2 references as BibLaTeX");
+    s.shows("related = {two}");
+    s.press(KeyCode::Esc);
+    s.keys(":copy bibtex");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    s.shows("BibTeX cannot link");
+    assert!(s.copied().contains("@book{two,"));
+    s.keys(":remove-correction two");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    assert!(!s.screen().contains("Corrections"));
+    assert!(s.item("two").relations.is_empty());
+}
+
+#[test]
 fn selections_apply_to_copy_and_export() {
     let mut session = Session::new(&[ONE, TWO]);
     session.keys("vj");

@@ -65,7 +65,8 @@ Fields:
   notes            private Markdown text
   identifiers      [{scheme, value}] with scheme doi, arxiv, isbn or pmid
   relations        [{type, target}] with type is_preprint_of, is_version_of,
-                   is_translation_of, is_supplement_to or is_related_to
+                   is_translation_of, is_supplement_to, is_correction_of or is_related_to
+                   Set is_correction_of on a correction and target the original reference.
   overrides        {field: LaTeX} used verbatim on export, such as {"title": "On {HoTT}"}
   extra            any other data; series, location, note and thesis_type are exported
   key              citation key; generated from the configured formula when absent
@@ -230,6 +231,17 @@ enum Command {
         /// Read one JSON object from stdin
         #[arg(long)]
         stdin: bool,
+        #[command(flatten)]
+        write: WriteArgs,
+    },
+    /// Link a published correction to an original work, preserving other relations
+    Correction {
+        original: String,
+        /// The reference to edit (--if-revision applies to this record)
+        correction: String,
+        /// Remove the link and keep both references
+        #[arg(long)]
+        remove: bool,
         #[command(flatten)]
         write: WriteArgs,
     },
@@ -661,6 +673,26 @@ fn execute(command: Command, json: bool) -> Result<Response> {
             let mut library = open(!write.dry_run)?;
             let outcome = library.update(item, &patch, write.if_revision, write.dry_run)?;
             Ok(changed("Updated", outcome, write.dry_run))
+        }
+        Command::Correction {
+            original,
+            correction,
+            remove,
+            write,
+        } => {
+            let outcome = open(!write.dry_run)?.set_correction(
+                &original,
+                &correction,
+                remove,
+                write.if_revision,
+                write.dry_run,
+            )?;
+            let verb = if remove {
+                "Unlinked correction"
+            } else {
+                "Linked correction"
+            };
+            Ok(changed(verb, outcome, write.dry_run))
         }
         Command::Attach {
             item,
@@ -1094,6 +1126,9 @@ fn describe(item: &Item) -> String {
     }
     for relation in &item.relations {
         lines.push((relation.relation.as_str(), relation.target_key.clone()));
+    }
+    for correction in &item.corrections {
+        lines.push(("correction", correction.key.clone()));
     }
     for (field, value) in &item.overrides {
         let stale = if value.stale { " (stale)" } else { "" };

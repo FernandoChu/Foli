@@ -95,6 +95,20 @@ impl App {
                 }
                 self.maintenance(Task::Doi(typed_path(&self.paths.home, arg)));
             }
+            "correction" | "remove-correction" => {
+                if arg.is_empty() {
+                    return Err(Error::invalid(format!(
+                        "Use :{name} KEY with the correction's key"
+                    )));
+                }
+                if let Some(item) = self.require_current() {
+                    self.maintenance(Task::Correction {
+                        original: item.id,
+                        correction: arg.to_owned(),
+                        remove: name == "remove-correction",
+                    });
+                }
+            }
             "note" => {
                 if let Some(item) = self.require_current() {
                     let target = Target::new(&item.id, Some(item.revision));
