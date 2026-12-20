@@ -102,6 +102,8 @@ Foli remembers the sort order, details panel and column preferences. Use `:width
 reserve 24 characters for citation keys or `:width authors hide` to hide authors. Either column
 accepts `auto` to restore automatic sizing. The title gets the remaining space, up to 80 characters.
 Details appear beside the list in terminals of at least 200 columns and below it in narrower ones.
+They start with the type, such as `journal_article`. Search for `type:book` to list references of
+one type.
 The layout follows the terminal when you resize it. Set widths apply to every terminal size, so
 prefer `auto` if you switch between displays.
 

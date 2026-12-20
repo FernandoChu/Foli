@@ -456,6 +456,8 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
     };
     let org = &item.organization;
     let mut facts = vec![
+        // As written in the editor and in `type:` searches.
+        ("Type", item.item_type.as_str().to_owned()),
         ("Authors", people(Role::Author)),
         (
             "Corrections",

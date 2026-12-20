@@ -355,6 +355,17 @@ fn details_show_date_venue_and_publisher_on_separate_lines() {
 }
 
 #[test]
+fn details_show_the_type() {
+    let mut s = Session::new(&[
+        r#"{"type":"conference_paper","title":"Alpha","key":"one"}"#,
+        r#"{"type":"book","title":"Beta","key":"two"}"#,
+    ]);
+    s.shows("Type          conference_paper ");
+    s.keys("j");
+    s.shows("Type          book ");
+}
+
+#[test]
 fn details_separate_people_by_role() {
     let mut s = Session::new(&[
         r#"{"type":"book","title":"Alpha","key":"one","contributors":[
