@@ -759,6 +759,7 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
                 ("l", "Relink"),
                 ("r", "Rename"),
                 ("d", "Detach"),
+                ("D", "Delete"),
                 ("a", "Add"),
                 ("Esc", "Close"),
             ],

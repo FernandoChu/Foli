@@ -43,6 +43,19 @@ pub struct Attached {
     pub created: bool,
     /// False when the request was already satisfied.
     pub changed: bool,
+    /// The file itself was removed from disk too.
+    pub deleted: bool,
+}
+
+impl Attached {
+    /// How to report a removed attachment.
+    pub fn detach_verb(&self) -> &'static str {
+        if self.deleted {
+            "Detached and deleted:"
+        } else {
+            "Detached, file kept:"
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -587,30 +600,7 @@ impl Library {
     ) -> Result<Outcome<Attached>> {
         let root = self.attachment_dir()?;
         self.mutate(dry_run, |connection| {
-            let item = load(connection, &resolve(connection, selector)?)?;
-            require_revision(&item, if_revision)?;
-            require_active(&item)?;
-            let attachment = find(&item, which)?.clone();
-            connection.execute("DELETE FROM attachments WHERE id = ?1", [&attachment.id])?;
-            if attachment.primary {
-                connection.execute(
-                    "UPDATE attachments SET is_primary = 1 WHERE seq =
-                         (SELECT min(seq) FROM attachments WHERE item_id = ?1)",
-                    [&item.id],
-                )?;
-            }
-            touch(connection, &item.id)?;
-            Ok(Change {
-                value: Attached {
-                    item: load(connection, &item.id)?,
-                    path: root.join(&attachment.path),
-                    attachment,
-                    created: false,
-                    changed: true,
-                },
-                touched: Vec::new(),
-                warnings: Vec::new(),
-            })
+            remove_row(connection, &root, selector, which, if_revision)
         })
     }
 
@@ -628,6 +618,41 @@ impl Library {
             extension,
         )
     }
+}
+
+/// Remove an attachment from its item without touching the file.
+pub(crate) fn remove_row(
+    connection: &Connection,
+    root: &Path,
+    selector: &str,
+    which: &str,
+    if_revision: Option<i64>,
+) -> Result<Change<Attached>> {
+    let item = load(connection, &resolve(connection, selector)?)?;
+    require_revision(&item, if_revision)?;
+    require_active(&item)?;
+    let attachment = find(&item, which)?.clone();
+    connection.execute("DELETE FROM attachments WHERE id = ?1", [&attachment.id])?;
+    if attachment.primary {
+        connection.execute(
+            "UPDATE attachments SET is_primary = 1 WHERE seq =
+                 (SELECT min(seq) FROM attachments WHERE item_id = ?1)",
+            [&item.id],
+        )?;
+    }
+    touch(connection, &item.id)?;
+    Ok(Change {
+        value: Attached {
+            item: load(connection, &item.id)?,
+            path: root.join(&attachment.path),
+            attachment,
+            created: false,
+            changed: true,
+            deleted: false,
+        },
+        touched: Vec::new(),
+        warnings: Vec::new(),
+    })
 }
 
 /// Select by UUID or by position, starting at 1.
@@ -681,6 +706,7 @@ fn finish(
             attachment,
             created: false,
             changed: true,
+            deleted: false,
         },
         touched: Vec::new(),
         warnings,
@@ -700,6 +726,7 @@ fn unchanged(
             attachment,
             created: false,
             changed: false,
+            deleted: false,
         },
         touched: Vec::new(),
         warnings,

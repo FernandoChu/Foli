@@ -72,6 +72,8 @@ pub enum FileChange {
     Primary,
     Rename,
     Detach,
+    /// Detach and remove the file from disk.
+    Delete,
 }
 
 /// A finished change. `problem` reports something that needs attention although it was saved.
@@ -291,6 +293,10 @@ fn run(job: Job, paths: Paths, config: Config) -> Done {
                     "Detached, file kept:",
                     library.detach(&item, &attachment, None, false)?,
                 ),
+                FileChange::Delete => {
+                    let outcome = library.detach_and_delete(&item, &attachment, None, false)?;
+                    (outcome.value.detach_verb(), outcome)
+                }
             };
             Ok(file_report(verb, &outcome))
         })),

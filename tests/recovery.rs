@@ -194,6 +194,57 @@ fn purge_requires_confirmation_and_protects_links_shared_files_and_edits() {
 }
 
 #[test]
+fn deleting_an_attached_file_protects_shared_files_edits_and_links() {
+    let s = pair();
+    let copy = attach(&s, "one", "first.pdf", "one");
+    let shared = attach(&s, "one", "second.pdf", "two");
+    let annotated = attach(&s, "one", "third.pdf", "three");
+    s.ok(&["attach", "two", shared.to_str().unwrap()], "");
+    fs::write(&annotated, "notes").unwrap();
+    let target = s.root().join("target.pdf");
+    fs::write(&target, "four").unwrap();
+    let link = copy.with_file_name("link.pdf");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    s.ok(&["attach", "one", link.to_str().unwrap()], "");
+
+    let remove = |which: &str, extra: &[&str]| {
+        let mut args = vec!["attachment", "remove", "one", which, "--delete-file"];
+        args.extend(extra);
+        args.push("--json");
+        s.run(&args)
+    };
+    for which in ["2", "3", "4"] {
+        remove(which, &[]).expect_error(4, "file_not_deleted");
+    }
+    assert_eq!(
+        s.ok(&["show", "one"], "")["attachments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    for kept in [&shared, &annotated, &link, &target] {
+        assert!(kept.exists());
+    }
+
+    remove("1", &["--dry-run"]).expect(0);
+    assert!(copy.exists());
+    let done = s.ok(&["attachment", "remove", "one", "1", "--delete-file"], "");
+    assert_eq!(done["deleted"], true);
+    assert!(!copy.exists());
+    // The next file becomes the primary one, as with a plain removal.
+    assert_eq!(done["attachments"][0]["primary"], true);
+
+    // Once nothing else uses it, a file can go. Linked files are included.
+    let kept = s.ok(&["attachment", "remove", "one", "1"], "");
+    assert_eq!(kept["deleted"], false);
+    let gone = s.ok(&["attachment", "remove", "two", "1", "--delete-file"], "");
+    assert_eq!(gone["attachment"]["origin"], "linked");
+    assert!(!shared.exists());
+    s.ok(&["check"], "");
+}
+
+#[test]
 fn backup_cli_round_trip_is_isolated_even_with_absolute_live_paths() {
     let s = pair();
     let file = attach(&s, "one", "the paper.pdf", "paper");

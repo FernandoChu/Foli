@@ -464,7 +464,11 @@ external paths or commands.
   field changes later, exports pause until you set the override again or remove it with `null`.
 - **Attachments.** A file from elsewhere is copied into `~/Library` under a name such as
   `Displayed Categories - Ahrens and Lumsdaine (2019).pdf`. A file already in that folder is linked in
-  place and keeps its name. Attaching never overwrites files. Detaching leaves the file on disk. Annotating a file is fine. After moving the folder, change `directory` below. After
+  place and keeps its name. Attaching never overwrites files. Detaching leaves the file on disk.
+  To delete the file too, press `D` in the files list or use
+  `foli attachment remove ITEM ATTACHMENT --delete-file`. This also deletes files linked in place and
+  cannot be undone. Foli refuses if another attachment uses the file or it changed after it was
+  attached. Annotating a file is fine. After moving the folder, change `directory` below. After
   moving a single file, relink it with `l` in the files list or `foli attachment relink`.
 - **File names.** Editing a reference does not rename its files. `r` in the files list or
   `foli attachment rename` does so for copies made by Foli.

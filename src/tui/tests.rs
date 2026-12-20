@@ -617,6 +617,46 @@ fn files_can_be_relinked_and_detached() {
 }
 
 #[test]
+fn files_can_be_deleted_with_their_attachment() {
+    let mut s = Session::new(&[ONE, TWO]);
+    fs::write(s.path("a.pdf"), "a").unwrap();
+    s.keys("f~/a.pdf");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    let copy = s.path("Library").join(&s.item("one").attachments[0].path);
+    s.keys("FD");
+    s.shows("Delete this copy from disk for good?");
+    s.keys("n");
+    s.finish_jobs();
+    assert!(copy.exists() && s.item("one").attachments.len() == 1);
+    s.keys("Dy");
+    s.finish_jobs();
+    s.shows("Detached and deleted:");
+    assert!(!copy.exists() && s.item("one").attachments.is_empty());
+    assert!(s.path("a.pdf").exists());
+
+    // A file that was already in the library folder gets a clearer question.
+    let own = s.path("Library/own.pdf");
+    fs::write(&own, "b").unwrap();
+    s.press(KeyCode::Esc);
+    s.keys("f~/Library/own.pdf");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    s.keys("FD");
+    s.shows("This is your own file, not a Foli copy.");
+    // Changes made while the question is open still protect the file.
+    fs::write(&own, "annotated").unwrap();
+    s.keys("y");
+    s.finish_jobs();
+    s.shows("Nothing was deleted: it changed after it was attached");
+    assert!(own.exists() && s.item("one").attachments.len() == 1);
+    fs::write(&own, "b").unwrap();
+    s.keys("Dy");
+    s.finish_jobs();
+    assert!(!own.exists() && s.item("one").attachments.is_empty());
+}
+
+#[test]
 fn control_characters_never_reach_the_screen() {
     let mut session = Session::new(&[
         r#"{"type":"book","title":"T","key":"one","extra":{"note":"a\u001b]52;c;eA==\u0007b"}}"#,

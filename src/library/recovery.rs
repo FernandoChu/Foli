@@ -4,6 +4,7 @@ use super::{
     Change, Changed, Library, Outcome, finish_change, load, require_active, require_revision,
     resolve, to_json,
 };
+use crate::attachments::{Attached, remove_row};
 use crate::db::{self, LibraryLock};
 use crate::error::{Error, Result};
 use crate::model::{Contributor, Item, ItemType, Override, Patch, TextField};
@@ -310,30 +311,41 @@ pub struct Purged {
     pub removed: Vec<String>,
 }
 
+/// Whether a file can go together with its reference, without asking about each one.
 fn removable(
     db: &Connection,
     root: &std::path::Path,
     file: &crate::model::Attachment,
     owner: &str,
 ) -> bool {
-    use crate::model::Origin;
-    if file.origin == Origin::Linked {
-        return false;
-    }
+    file.origin != crate::model::Origin::Linked && obstacle(db, root, file, owner).is_none()
+}
+
+/// Why deleting a file could lose something. Attachments of `owner` do not count as other uses.
+fn obstacle(
+    db: &Connection,
+    root: &std::path::Path,
+    file: &crate::model::Attachment,
+    owner: &str,
+) -> Option<&'static str> {
+    const UNCERTAIN: &str = "it could not be checked";
+    const SHARED: &str = "another attachment uses this file";
     let shared = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM attachments WHERE path=?1 AND item_id<>?2)",
         params![file.path, owner],
         |r| r.get::<_, bool>(0),
     );
-    if shared != Ok(false) {
-        return false;
+    match shared {
+        Ok(false) => {}
+        Ok(true) => return Some(SHARED),
+        Err(_) => return Some(UNCERTAIN),
     }
     let Ok(path) = super::check::regular(root, &file.path, false) else {
-        return false;
+        return Some("it is missing or a symbolic link");
     };
     // A different relative name may be a symbolic link to this copy.
     let Ok(canonical) = path.canonicalize() else {
-        return false;
+        return Some(UNCERTAIN);
     };
     let Ok(other_paths) = db::rows(
         db,
@@ -341,20 +353,67 @@ fn removable(
         [&file.path],
         |r| r.get::<_, String>(0),
     ) else {
-        return false;
+        return Some(UNCERTAIN);
     };
     if other_paths
         .iter()
         .any(|name| root.join(name).canonicalize().is_ok_and(|p| p == canonical))
     {
-        return false;
+        return Some(SHARED);
     }
-    std::fs::File::open(path)
-        .and_then(|f| crate::attachments::digest(f, std::io::sink()))
-        .is_ok_and(|digest| digest == file.sha256)
+    match std::fs::File::open(path).and_then(|f| crate::attachments::digest(f, std::io::sink())) {
+        Ok(digest) if digest == file.sha256 => None,
+        Ok(_) => Some("it changed after it was attached"),
+        Err(_) => Some(UNCERTAIN),
+    }
 }
 
 impl Library {
+    /// Forget one attachment and delete its file, including a file linked in place.
+    /// The caller must confirm the file. Nothing changes if deleting it could lose something.
+    pub fn detach_and_delete(
+        &mut self,
+        selector: &str,
+        which: &str,
+        if_revision: Option<i64>,
+        dry_run: bool,
+    ) -> Result<Outcome<Attached>> {
+        let root = self.attachment_dir()?;
+        let mut outcome = self.mutate(dry_run, |db| {
+            let mut change = remove_row(db, &root, selector, which, if_revision)?;
+            // The row is gone, so every remaining use belongs to something else.
+            if let Some(reason) = obstacle(db, &root, &change.value.attachment, "") {
+                return Err(Error::conflict(
+                    "file_not_deleted",
+                    format!("Nothing was deleted: {reason}"),
+                ));
+            }
+            change.value.deleted = dry_run;
+            Ok(change)
+        })?;
+        if dry_run {
+            return Ok(outcome);
+        }
+        // As in `purge`: unlink after the commit, and only after checking again.
+        let file = &outcome.value.attachment;
+        let deleted =
+            LibraryLock::acquire(&self.paths, self.config.lock_timeout()).is_ok_and(|_lock| {
+                obstacle(&self.connection, &root, file, "").is_none()
+                    && std::fs::remove_file(root.join(&file.path)).is_ok()
+            });
+        outcome.value.deleted = deleted;
+        if !deleted {
+            outcome.export_error.get_or_insert_with(|| {
+                Error::new(
+                    crate::error::Kind::Partial,
+                    "file_kept",
+                    "The file could not be safely deleted",
+                )
+            });
+        }
+        Ok(outcome)
+    }
+
     /// The caller must confirm the reference and explicitly opt in to file removal.
     pub fn purge(
         &mut self,

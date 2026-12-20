@@ -109,7 +109,7 @@ Examples:
   foli attachment relink ahrens2019 1 ~/Library/"moved here.pdf"
   foli attachment rename ahrens2019 1 --dry-run
 
-No command deletes a file."#;
+Only `remove --delete-file` deletes a file."#;
 
 #[derive(Parser)]
 #[command(name = "foli", version, about = "A personal, local-first reference manager", after_help = ROOT_HELP)]
@@ -397,10 +397,13 @@ enum AttachmentCommand {
         #[command(flatten)]
         write: WriteArgs,
     },
-    /// Remove an attachment from the reference, keeping the file
+    /// Remove an attachment from the reference, keeping the file unless asked to delete it
     Remove {
         item: String,
         attachment: String,
+        /// Also delete the file from disk, unless it changed or another attachment uses it
+        #[arg(long)]
+        delete_file: bool,
         #[command(flatten)]
         write: WriteArgs,
     },
@@ -920,15 +923,20 @@ fn attachment(command: AttachmentCommand) -> Result<Response> {
         AttachmentCommand::Remove {
             item,
             attachment,
+            delete_file,
             write,
         } => {
-            let outcome = open(!write.dry_run)?.detach(
-                &item,
-                &attachment,
-                write.if_revision,
-                write.dry_run,
-            )?;
-            Ok(attached("Detached, file kept:", outcome, write.dry_run))
+            let mut library = open(!write.dry_run)?;
+            let (revision, dry_run) = (write.if_revision, write.dry_run);
+            let outcome = if delete_file {
+                library.detach_and_delete(&item, &attachment, revision, dry_run)?
+            } else {
+                library.detach(&item, &attachment, revision, dry_run)?
+            };
+            let deleted = outcome.value.deleted;
+            let mut response = attached(outcome.value.detach_verb(), outcome, dry_run);
+            response.data["deleted"] = json!(deleted);
+            Ok(response)
         }
     }
 }

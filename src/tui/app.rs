@@ -18,7 +18,7 @@ use crate::attachments::{FileStatus, Proposal};
 use crate::config::{Config, Format, Paths};
 use crate::error::{Error, Result};
 use crate::library::Library;
-use crate::model::{Item, Scheme, TextField, bare_doi};
+use crate::model::{Item, Origin, Scheme, TextField, bare_doi};
 use crate::search::{Options, Sort};
 
 pub(super) mod organize;
@@ -1522,6 +1522,22 @@ impl App {
             KeyCode::Char('d') => {
                 let text = "Detach this file? It stays on disk.".to_string();
                 files.confirm = Some((FileChange::Detach, text));
+            }
+            KeyCode::Char('D') => {
+                match self
+                    .library
+                    .detach_and_delete(&files.item.id, &file.id, None, true)
+                {
+                    Ok(_) => {
+                        let text = if file.origin == Origin::Linked {
+                            "Delete from disk for good? This is your own file, not a Foli copy."
+                        } else {
+                            "Delete this copy from disk for good?"
+                        };
+                        files.confirm = Some((FileChange::Delete, text.into()));
+                    }
+                    Err(error) => self.error(error.message),
+                }
             }
             _ => {}
         }
