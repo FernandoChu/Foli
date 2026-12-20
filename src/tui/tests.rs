@@ -1116,6 +1116,30 @@ fn paste_review_edit_retry_and_save_only_selected() {
 }
 
 #[test]
+fn the_cursor_moves_to_an_imported_reference() {
+    let mut session = Session::new(&[ONE, TWO]);
+    let import = |session: &mut Session, bib: &str| {
+        session.keys("i");
+        session.app.handle(Event::Paste(bib.into()));
+        session.press(KeyCode::Enter);
+        session.finish_jobs();
+        session.control('s');
+        session.finish_jobs();
+    };
+    assert_eq!(session.app.cursor, 0);
+    import(&mut session, "@book{gamma,title={Gamma}}");
+    assert_eq!(session.app.ids.len(), 3);
+    assert_eq!(session.app.current().unwrap().key, "gamma");
+    session.shows("Added 1, existing 0, failed 0");
+
+    session.keys("/Alpha");
+    session.press(KeyCode::Enter);
+    import(&mut session, "@book{delta,title={Delta}}");
+    assert_eq!(session.app.current().unwrap().key, "one");
+    session.shows("(hidden by the current search)");
+}
+
+#[test]
 fn an_abandoned_lookup_does_not_interrupt_manual_entry() {
     let mut session = Session::new(&[]);
     session.keys("i@book{one,title={Alpha}}");

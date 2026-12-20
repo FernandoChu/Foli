@@ -129,7 +129,8 @@ pub enum Task {
 #[derive(Debug)]
 pub enum Update {
     Screen(Review),
-    Saved(String, Option<String>),
+    /// A message, a problem to report with it, and a reference to put the cursor on.
+    Saved(String, Option<String>, Option<String>),
     Formula(String),
 }
 
@@ -155,7 +156,7 @@ impl Task {
     }
     pub fn run(self, library: &mut Library) -> Result<Update> {
         let done = |message: String, error: Option<Error>| {
-            Ok(Update::Saved(message, error.map(|e| e.message)))
+            Ok(Update::Saved(message, error.map(|e| e.message), None))
         };
         let report = |title: &str, lines: Vec<String>| {
             Ok(Update::Screen(Review::Report {
@@ -324,10 +325,18 @@ impl Task {
                 let failed = outcome.value.iter().filter(|r| r.is_err()).count();
                 let kept = drafts.len() - created - failed;
                 let note = outcome.value.iter().find_map(|v| v.as_ref().err().cloned());
-                done(
+                // The first new reference, else one another process added during the review.
+                let added = outcome.value.iter().filter_map(|r| r.as_ref().ok());
+                let select = added
+                    .clone()
+                    .find(|a| a.created)
+                    .or_else(|| added.clone().next())
+                    .map(|a| a.item.id.clone());
+                Ok(Update::Saved(
                     format!("Added {created}, existing {kept}, failed {failed}"),
-                    outcome.export_error.or(note),
-                )
+                    outcome.export_error.or(note).map(|e| e.message),
+                    select,
+                ))
             }
             Self::Fetch(id) => Ok(Update::Screen(Review::Metadata {
                 preview: Box::new(library.preview_refresh(&id)?),
@@ -455,7 +464,7 @@ impl App {
                 }
                 self.review(screen)
             }
-            Ok(Update::Saved(mut message, problem)) => {
+            Ok(Update::Saved(mut message, problem, select)) => {
                 if matches!(previous.as_deref(), Some(Review::Batch(_)))
                     && self.library.has_download_work().unwrap_or(false)
                 {
@@ -470,6 +479,11 @@ impl App {
                     self.anchor = None;
                 }
                 self.refresh();
+                if let Some(id) = select
+                    && !self.select_id(&id)
+                {
+                    message.push_str(" (hidden by the current search)");
+                }
                 if let Some(problem) = problem {
                     self.error(format!("{message}. {problem}"))
                 } else {
