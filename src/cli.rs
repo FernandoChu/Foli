@@ -100,6 +100,25 @@ Examples:
   foli attach ahrens2019 "./my paper.pdf"
   foli attach ahrens2019 ./extra.pdf --label Supplement --json"#;
 
+const DOWNLOAD_HELP: &str = r#"By default, Foli tries downloads.providers in order. Use --provider scihub to fetch
+the PDF automatically by DOI from your configured mirrors, skipping the publisher.
+If they all fail, Foli opens the paper in your browser for the Foli extension, which transfers
+the PDF directly without a save dialog, and waits up to 10 minutes. Set scihub_extension = false
+under [downloads] to turn this off. Use --browser extension to go straight to the extension.
+
+For a manual save, --browser opens the paper's page in your browser: the DOI
+or arXiv page, or with --browser scihub the first mirror in scihub_urls. Save the PDF from the
+browser into your downloads folder (browser_directory under [downloads], by default the XDG
+download folder). Foli waits up to 10 minutes, checks the new PDF against the reference and
+attaches it. The saved file stays where the browser put it.
+
+Examples:
+  foli download ahrens2019
+  foli download ahrens2019 --provider scihub
+  foli download ahrens2019 --browser extension
+  foli download ahrens2019 --browser
+  foli download ahrens2019 --browser scihub"#;
+
 const ATTACHMENT_HELP: &str = r#"ATTACHMENT is a UUID from `foli attachment list` or a position such as 1.
 
 Examples:
@@ -150,13 +169,27 @@ enum Command {
         dry_run: bool,
     },
     /// Fetch or retry a PDF for an existing reference
+    #[command(after_help = DOWNLOAD_HELP)]
     Download {
         item: String,
+        /// Automatically fetch from just this enabled provider
+        #[arg(long, value_parser = ["first_party", "scihub"], conflicts_with_all = ["cancel", "browser"])]
+        provider: Option<String>,
         /// Cancel a pending or running download
         #[arg(long)]
         cancel: bool,
         #[arg(long)]
         dry_run: bool,
+        /// Use the browser for a manual save or automatic extension download
+        #[arg(
+            long,
+            value_name = "PAGE",
+            value_enum,
+            num_args = 0..=1,
+            default_missing_value = "publisher",
+            conflicts_with_all = ["cancel", "dry_run"]
+        )]
+        browser: Option<crate::pdf::browser::Source>,
     },
     /// List download progress, sources and any failures
     Downloads,
@@ -553,9 +586,16 @@ fn execute(command: Command, json: bool) -> Result<Response> {
         } => imports::batch(format, dry_run, no_download),
         Command::Download {
             item,
+            browser: Some(source),
+            ..
+        } => downloads::browser(&item, source),
+        Command::Download {
+            item,
             cancel,
             dry_run,
-        } => downloads::request(&item, cancel, dry_run),
+            provider,
+            browser: None,
+        } => downloads::request(&item, cancel, dry_run, provider.as_deref()),
         Command::Downloads => downloads::list(),
         Command::Refresh { item, write } => imports::refresh(&item, write),
         Command::Formula { set, ids, dry_run } => imports::formula(set, ids, dry_run),

@@ -9,6 +9,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 use tempfile::{NamedTempFile, TempPath};
 
+/// How long a browser download waits for the saved PDF.
+pub const BROWSER_WAIT: Duration = Duration::from_secs(10 * 60);
+
 #[derive(Debug, Serialize)]
 pub struct Download {
     pub item_id: String,
@@ -16,6 +19,8 @@ pub struct Download {
     #[serde(skip)]
     token: String,
     pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_provider: Option<String>,
     pub provider: Option<String>,
     pub bytes: u64,
     pub attempts: Vec<String>,
@@ -32,6 +37,8 @@ impl Download {
         let mut text = format!("{}  {}", self.key, self.state);
         if let Some(provider) = &self.provider {
             text.push_str(&format!("  {provider}  {} KiB", self.bytes / 1024));
+        } else if let Some(provider) = &self.requested_provider {
+            text.push_str(&format!("  {provider}"));
         }
         for reason in &self.attempts {
             text.push_str(&format!("  {reason}"));
@@ -40,14 +47,22 @@ impl Download {
     }
 }
 
-pub(super) fn enqueue(db: &Connection, id: &str) -> Result<()> {
-    db.execute(
-        "INSERT INTO downloads(item_id,token,state,updated_at) VALUES(?1,?2,'queued',?3)
+pub(super) fn enqueue(db: &Connection, id: &str, provider: Option<&str>) -> Result<()> {
+    let changed = db.execute(
+        "INSERT INTO downloads(item_id,token,state,updated_at,requested_provider)
+        VALUES(?1,?2,'queued',?3,?4)
         ON CONFLICT(item_id) DO UPDATE SET token=excluded.token,state='queued',
+          requested_provider=excluded.requested_provider,
           updated_at=excluded.updated_at,attempts='[]',provider=NULL,bytes=0,attachment_id=NULL
         WHERE downloads.state NOT IN ('queued','running')",
-        params![id, Uuid::new_v4().to_string(), db::now(db)?],
+        params![id, Uuid::new_v4().to_string(), db::now(db)?, provider],
     )?;
+    if changed == 0 && status(db, id)?.requested_provider.as_deref() != provider {
+        return Err(Error::conflict(
+            "download_pending",
+            "Another download is pending for this reference. Cancel it first.",
+        ));
+    }
     Ok(())
 }
 
@@ -55,7 +70,7 @@ fn list(db: &Connection, id: Option<&str>) -> Result<Vec<Download>> {
     db::rows(
         db,
         "SELECT d.item_id,k.key,d.token,d.state,d.provider,d.bytes,
-                d.attempts,d.attachment_id,d.updated_at
+                d.attempts,d.attachment_id,d.updated_at,d.requested_provider
         FROM downloads d JOIN citation_keys k ON k.item_id=d.item_id AND k.is_primary=1
         WHERE (?1 IS NULL OR d.item_id=?1) ORDER BY d.updated_at,d.rowid",
         [id],
@@ -70,6 +85,7 @@ fn list(db: &Connection, id: Option<&str>) -> Result<Vec<Download>> {
                 attempts: serde_json::from_str(&row.get::<_, String>(6)?).unwrap_or_default(),
                 attachment_id: row.get(7)?,
                 updated_at: row.get(8)?,
+                requested_provider: row.get(9)?,
             })
         },
     )
@@ -160,7 +176,17 @@ impl Library {
         cancel: bool,
         dry: bool,
     ) -> Result<Download> {
-        if !cancel && self.config.downloads.providers.is_empty() {
+        self.request_download_from(selector, cancel, dry, None)
+    }
+
+    pub(crate) fn request_download_from(
+        &mut self,
+        selector: &str,
+        cancel: bool,
+        dry: bool,
+        provider: Option<&str>,
+    ) -> Result<Download> {
+        if !cancel && self.config.downloads.providers_for(provider)?.is_empty() {
             return Err(Error::config("No download providers enabled"));
         }
         let root = self.attachment_dir()?;
@@ -181,7 +207,7 @@ impl Library {
             } else {
                 let item = load(db, &id)?;
                 let paper = Paper::for_item(db, &item)?;
-                enqueue(db, &id)?;
+                enqueue(db, &id, provider)?;
                 if dry && let Some(a) = paper.attached(&item, &root) {
                     db.execute(
                         "UPDATE downloads SET state='skipped',attachment_id=?2
@@ -220,16 +246,123 @@ impl Library {
         Ok(file)
     }
 
-    /// Wait for an existing worker or resume its interrupted request.
+    /// Wait for an existing worker or resume its interrupted request. If every source fails,
+    /// the browser extension gets a try, unless it is turned off in the configuration.
     pub fn run_download(&mut self, id: &str) -> Result<Download> {
+        self.run_download_with(id, |request, file, progress| {
+            pdf::fetch(request, file, progress)
+        })
+    }
+
+    fn run_download_with<F>(&mut self, id: &str, fetch: F) -> Result<Download>
+    where
+        F: FnOnce(
+            &pdf::Request<'_>,
+            &mut File,
+            &mut dyn FnMut(&str, u64) -> bool,
+        ) -> std::result::Result<pdf::Success, pdf::Failure>,
+    {
         let _worker = self.worker_lock()?;
         self.clean_stage()?;
         let job = status(&self.connection, id)?;
         if !job.pending() {
             return Ok(job);
         }
-        self.process(&job, |req, file, progress| pdf::fetch(req, file, progress))?;
+        let browser = self
+            .config
+            .downloads
+            .scihub_extension
+            .then(|| (self.config.clone(), self.paths.clone()));
+        self.process(&job, |req, file, progress| {
+            let (failure, config, paths) = match (fetch(req, file, &mut *progress), browser) {
+                (Err(failure), Some((config, paths))) if failure.try_extension => {
+                    (failure, config, paths)
+                }
+                (result, _) => return result,
+            };
+            let mut result = pdf::browser::receive(
+                req,
+                pdf::browser::Source::Extension,
+                file,
+                progress,
+                &pdf::browser::Watch {
+                    directory: None,
+                    timeout: BROWSER_WAIT,
+                    poll: Duration::from_millis(500),
+                },
+                &mut |url| {
+                    crate::launch::open_url(&config, &paths, url.as_str()).map_err(|e| e.message)
+                },
+            );
+            let attempts = match &mut result {
+                Ok(saved) => &mut saved.attempts,
+                Err(failed) => &mut failed.attempts,
+            };
+            attempts.splice(..0, failure.attempts);
+            result
+        })?;
         status(&self.connection, id)
+    }
+
+    /// Only manual saves need a download directory.
+    pub fn browser_directory(&self, source: pdf::browser::Source) -> Result<Option<PathBuf>> {
+        if source == pdf::browser::Source::Extension {
+            return Ok(None);
+        }
+        let configured = self.config.downloads.browser_directory.as_deref();
+        let directory = self.paths.browser_downloads(configured)?;
+        if !directory.is_dir() {
+            return Err(Error::config(format!(
+                "the downloads folder {} does not exist; set browser_directory under [downloads]",
+                directory.display()
+            )));
+        }
+        Ok(Some(directory))
+    }
+
+    /// Open the paper's page with `open` and attach the checked browser PDF.
+    /// This holds the download worker
+    /// while it waits, so queued downloads start afterwards. `foli download --cancel` stops it.
+    pub fn browser_download(
+        &mut self,
+        selector: &str,
+        source: pdf::browser::Source,
+        open: &mut dyn FnMut(&url::Url) -> std::result::Result<(), String>,
+    ) -> Result<Download> {
+        self.browser_download_with(selector, source, open, BROWSER_WAIT)
+    }
+
+    fn browser_download_with(
+        &mut self,
+        selector: &str,
+        source: pdf::browser::Source,
+        open: &mut dyn FnMut(&url::Url) -> std::result::Result<(), String>,
+        timeout: Duration,
+    ) -> Result<Download> {
+        let directory = self.browser_directory(source)?;
+        let _worker = self.worker_lock()?;
+        self.clean_stage()?;
+        let job = self
+            .mutate(false, |db| {
+                let id = resolve(db, selector)?;
+                Paper::for_item(db, &load(db, &id)?)?;
+                enqueue(db, &id, None)?;
+                Ok(Change {
+                    value: status(db, &id)?,
+                    touched: vec![],
+                    warnings: vec![],
+                })
+            })?
+            .value;
+        let watch = pdf::browser::Watch {
+            directory: directory.as_deref(),
+            timeout,
+            poll: Duration::from_millis(500),
+        };
+        self.process(&job, |request, file, progress| {
+            pdf::browser::receive(request, source, file, progress, &watch, open)
+        })?;
+        status(&self.connection, &job.item_id)
     }
 
     /// Called once at TUI startup, and after accepting new jobs.
@@ -348,7 +481,7 @@ impl Library {
             doi: paper.doi.as_deref(),
             arxiv: paper.arxiv.as_deref(),
             doi_record: paper.record.as_deref(),
-            providers: &config.providers,
+            providers: config.providers_for(job.requested_provider.as_deref())?,
             scihub_urls: &config.scihub_urls,
         };
         let mut last = None;
@@ -484,6 +617,74 @@ mod tests {
     }
 
     #[test]
+    fn one_provider_survives_restart_and_applies_only_to_that_request() {
+        let (_dir, mut lib, _) = setup();
+        let direct =
+            |lib: &mut Library| lib.request_download_from("x", false, false, Some("scihub"));
+        assert_eq!(direct(&mut lib).unwrap_err().code, "download_pending");
+        lib.request_download("x", true, false).unwrap();
+        let job = direct(&mut lib).unwrap();
+        assert_eq!(direct(&mut lib).unwrap().token, job.token);
+        let mut worker = Library::open(lib.paths.clone(), lib.config.clone(), true).unwrap();
+        let resumed = worker.downloads().unwrap().pop().unwrap();
+        worker
+            .process(&resumed, |req, _, _| {
+                assert_eq!(req.providers, ["scihub"]);
+                Err(pdf::Failure {
+                    try_extension: false,
+                    attempts: vec!["no DOI".into()],
+                    cancelled: false,
+                })
+            })
+            .unwrap();
+        let retry = lib.request_download("x", false, false).unwrap();
+        assert!(retry.requested_provider.is_none());
+        lib.process(&retry, |req, _, _| {
+            assert_eq!(req.providers, ["first_party", "scihub"]);
+            Err(pdf::Failure {
+                try_extension: false,
+                attempts: vec!["offline".into()],
+                cancelled: false,
+            })
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn the_extension_is_the_last_resort_of_an_ordinary_download() {
+        let (_dir, mut lib, _) = setup();
+        let patch = Patch::from_json(
+            r#"{"key":"doi","type":"journal_article","title":"Paper",
+                "identifiers":[{"scheme":"doi","value":"10.1000/x"}]}"#,
+        )
+        .unwrap();
+        let id = lib.add(&patch, false).unwrap().value.item.id;
+        // Failing to start the browser shows that the extension had its turn.
+        let browser = crate::config::CommandLine::Program("foli-test-no-browser".into());
+        lib.config.viewers.insert("browser".into(), browser);
+        let attempts = |lib: &mut Library, try_extension, cancelled| {
+            lib.request_download(&id, false, false).unwrap();
+            lib.run_download_with(&id, |_, _, _| {
+                Err(pdf::Failure {
+                    try_extension,
+                    attempts: vec!["scihub: offline".into()],
+                    cancelled,
+                })
+            })
+            .unwrap()
+            .attempts
+        };
+        let tried = attempts(&mut lib, true, false);
+        assert_eq!(tried.len(), 2, "{tried:?}");
+        assert_eq!(tried[0], "scihub: offline");
+        assert!(tried[1].starts_with("browser:"), "{tried:?}");
+        assert_eq!(attempts(&mut lib, false, false), ["scihub: offline"]);
+        assert_eq!(attempts(&mut lib, false, true), ["scihub: offline"]);
+        lib.config.downloads.scihub_extension = false;
+        assert_eq!(attempts(&mut lib, true, false), ["scihub: offline"]);
+    }
+
+    #[test]
     fn publication_rechecks_version_collisions_primary_and_annotations() {
         let (dir, mut lib, job) = setup();
         let notes = dir.path().join("notes.txt");
@@ -560,6 +761,7 @@ mod tests {
         resumed
             .process(&job, |_, _, _| {
                 Err(pdf::Failure {
+                    try_extension: false,
                     attempts: vec!["offline".into()],
                     cancelled: false,
                 })

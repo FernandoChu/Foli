@@ -19,6 +19,7 @@ use crate::config::{Config, Format, Paths};
 use crate::error::{Error, Result};
 use crate::library::Library;
 use crate::model::{Item, Origin, Scheme, TextField, bare_doi};
+use crate::pdf::browser::Source as BrowserSource;
 use crate::search::{Options, Sort};
 
 pub(super) mod organize;
@@ -54,7 +55,16 @@ pub const COMMANDS: &[(&str, &str, &str)] = &[
     ("recover", "", "Retry interrupted exports"),
     ("add", "[ID]", "Add a reference"),
     ("import", "[ID]", "Import identifiers or a bibliography"),
-    ("download", "", "Download or retry the current PDF"),
+    (
+        "download",
+        "[first_party|scihub]",
+        "Download or retry the current PDF",
+    ),
+    (
+        "browser",
+        "[publisher|scihub|extension]",
+        "Save the current PDF from your browser",
+    ),
     ("downloads", "", "Show PDF progress, sources and errors"),
     ("cancel", "", "Cancel this reference’s PDF download"),
     ("fetch", "", "Review fresh metadata"),
@@ -985,6 +995,8 @@ impl App {
             name,
             "add"
                 | "import"
+                | "download"
+                | "browser"
                 | "attach"
                 | "copy"
                 | "export"
@@ -1012,8 +1024,8 @@ impl App {
         match name {
             "" => {}
             "collections" | "tags" | "saved" | "note" | "tag" | "untag" | "collect"
-            | "uncollect" | "bulk" | "save-search" | "load-search" | "delete-search"
-            | "fuzzy" | "full-text" | "then" | "index-pdf" | "doi" => {
+            | "uncollect" | "bulk" | "save-search" | "load-search" | "delete-search" | "fuzzy"
+            | "full-text" | "then" | "index-pdf" | "doi" => {
                 if let Err(e) = self.organize(name, rest) {
                     self.error(e.message)
                 }
@@ -1030,13 +1042,25 @@ impl App {
             "add" if rest.is_empty() => self.run(Action::Add),
             "add" | "import" => self.import_input(rest),
             "download" | "cancel" => {
+                if !matches!(rest, "" | "first_party" | "scihub") {
+                    return self.error("Use :download, :download first_party or :download scihub");
+                }
                 if let Some(item) = self.require_current() {
                     self.jobs.start(Job::Download {
                         id: item.id,
                         cancel: name == "cancel",
+                        provider: (!rest.is_empty()).then(|| rest.to_owned()),
                     });
                 }
             }
+            "browser" => match BrowserSource::parse(rest) {
+                None => self.error("Use :browser [publisher|scihub|extension]"),
+                Some(source) => {
+                    if let Some(item) = self.require_current() {
+                        self.browser_download(item.id, source);
+                    }
+                }
+            },
             "downloads" => {
                 self.mode = Mode::Review(Box::new(Review::Report {
                     title: "PDF downloads".into(),
@@ -1366,6 +1390,18 @@ impl App {
 
     // ---- Files ----
 
+    fn browser_download(&mut self, id: String, source: BrowserSource) {
+        match self.library.browser_directory(source) {
+            Ok(Some(directory)) => self.info(format!(
+                "Save the PDF from your browser in {}  ·  :cancel to stop",
+                directory.display()
+            )),
+            Ok(None) => self.info("Waiting for the Foli extension  ·  :cancel to stop"),
+            Err(error) => return self.error(error.message),
+        }
+        self.jobs.start(Job::Browser { id, source });
+    }
+
     fn open_attach(&mut self, path: &str) {
         if let Some(item) = self.require_current() {
             self.mode = Mode::Attach(Box::new(self.attach_form(&item, None, path)));
@@ -1448,10 +1484,6 @@ impl App {
     }
 
     fn open_files(&mut self, item: Item) {
-        if item.attachments.is_empty() {
-            let key = self.keys.key(Action::Attach);
-            return self.info(format!("No files yet. Press {key} to attach one."));
-        }
         self.mode = Mode::Files(Box::new(Files {
             status: statuses(&self.library, &item),
             item,
@@ -1465,7 +1497,8 @@ impl App {
             return;
         };
         if item.attachments.is_empty() {
-            return self.open_files(item); // explains how to attach one
+            let key = self.keys.key(Action::Attach);
+            return self.info(format!("No files yet. Press {key} to attach one."));
         }
         match self.library.file_to_open(&item, which) {
             Ok((_, path)) => self.jobs.start(Job::Open(path)),
@@ -1474,11 +1507,11 @@ impl App {
     }
 
     fn files_key(&mut self, mut files: Box<Files>, key: KeyEvent) {
-        let Some(file) = files.item.attachments.get(files.cursor).cloned() else {
-            return;
-        };
+        let file = files.item.attachments.get(files.cursor);
         if let Some((change, _)) = files.confirm.take() {
-            if confirms(&key) {
+            if let Some(file) = file
+                && confirms(&key)
+            {
                 self.change_file(&files.item, &file.id, change);
             }
             self.mode = Mode::Files(files);
@@ -1486,6 +1519,21 @@ impl App {
         }
         match key.code {
             KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Char('b') => {
+                self.browser_download(files.item.id, BrowserSource::Extension);
+                return;
+            }
+            KeyCode::Char('a' | 'F') => {
+                self.mode = Mode::Attach(Box::new(self.attach_form(&files.item, None, "")));
+                return;
+            }
+            _ => {}
+        }
+        let Some(file) = file else {
+            self.mode = Mode::Files(files);
+            return;
+        };
+        match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
                 files.cursor = (files.cursor + 1).min(files.item.attachments.len() - 1);
             }
@@ -1495,12 +1543,8 @@ impl App {
                 Err(error) => self.error(error.message),
             },
             KeyCode::Char('p') => self.change_file(&files.item, &file.id, FileChange::Primary),
-            KeyCode::Char('a' | 'F') => {
-                self.mode = Mode::Attach(Box::new(self.attach_form(&files.item, None, "")));
-                return;
-            }
             KeyCode::Char('l') => {
-                let form = self.attach_form(&files.item, Some(file.id), "");
+                let form = self.attach_form(&files.item, Some(file.id.clone()), "");
                 self.mode = Mode::Attach(Box::new(form));
                 return;
             }

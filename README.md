@@ -73,6 +73,7 @@ means more shortcuts are available. Press `?` in the library for the full list.
 | `i` | Paste identifiers or bibliography entries for review |
 | `R` / `r` | Fetch new metadata / reload the local library and key formula |
 | `f` / `F` | List, open and manage files / attach a file |
+| `f` then `b` | Download the PDF with the Foli browser extension |
 | `Enter` | Open the primary file |
 | `y` / `Y` | Copy the citation key / choose what to copy |
 | `x` | Preview the bibliography entry, then copy it or write it to a file |
@@ -313,9 +314,77 @@ Foli tries arXiv or the publisher first. If that fails, **the default fallback s
 Sci-Hub**. It sends no publisher cookies, credentials or local record details. An arXiv record
 can supply a related publication DOI. Without a DOI the fallback is skipped.
 
+If every source fails, Foli opens the paper on Sci-Hub in your browser so that the
+[Foli extension](#automatic-saves-with-the-foli-browser-extension) can transfer the PDF. This
+includes automatic downloads after an import. If you don't use the extension, set
+`scihub_extension = false` under `[downloads]`.
+
 Sci-Hub mirrors come and go, so `scihub_urls` lists several. Foli tries them in order and stops
 at the first valid PDF. Each failed mirror appears in the download's attempts. If every mirror
 fails, add a working one to the list. An older configuration with a single `scihub_url` still works.
+
+To fetch one paper directly from Sci-Hub, use `foli download KEY --provider scihub` or
+`:download scihub` in the TUI. Foli uses the DOI, tries the mirrors in order, and checks and
+attaches the PDF automatically without opening a browser. Use `--provider first_party` or
+`:download first_party` to try only arXiv or the publisher. The provider must be enabled in
+`downloads.providers`. The choice applies only to this job, even if Foli restarts.
+
+### Automatic saves with the Foli browser extension
+
+The optional [extension](extension/manifest.json) transfers a PDF directly to Foli
+when the Sci-Hub page shows it in your browser. Your browser's save dialog setting
+still applies to other downloads. To try the unpacked extension from this checkout,
+use the browser that Foli opens.
+
+- In Brave, open `brave://extensions`, enable **Developer mode**, choose **Load unpacked**
+  and select the entire `extension` directory. If Brave is your system default, Foli
+  already uses it. Otherwise set `browser = "brave"` under `[viewers]` in Foli's config.
+- In [Firefox](https://extensionworkshop.com/documentation/develop/temporary-installation-in-firefox/),
+  open `about:debugging#/runtime/this-firefox`, choose **Load Temporary Add-on** and
+  select `extension/manifest.json`. Repeat after restarting Firefox.
+- In [Chrome](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world),
+  open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked** and
+  select the `extension` directory.
+
+If upgrading from version 1.0, reload the extension from your browser's extension
+manager and restart Foli using the new binary. Grant the extension access to
+`127.0.0.1`, `sci-hub.st`, `sci-hub.se` and their mirror subdomains. Run
+`foli download KEY --browser extension` or `:browser extension`. Complete any
+interactive verification in the tab. Once Foli validates the PDF, the extension
+closes the paper tab. It leaves the tab open if the transfer fails, you pin it,
+or you navigate elsewhere.
+
+Foli also opens the extension by itself when all the sources of a download fail, including
+downloads that start after an import. This needs a DOI and `scihub` among the sources tried, so
+`--provider first_party` never opens it. Foli waits up to ten minutes for each paper, and other
+queued downloads start afterwards. Use `:cancel` to stop waiting. To turn this off, set
+`scihub_extension = false` under `[downloads]` and restart the TUI.
+
+Foli serves a one-time local page to identify the tab and the job. The extension
+waits up to ten minutes for the requested DOI on `sci-hub.st` or `sci-hub.se`.
+The first configured mirror must be one of these. The extension fetches the HTTPS
+PDF from the mirror or its subdomains and sends the bytes to Foli over loopback
+using a one-time token. Foli validates the PDF and attaches it without creating
+a copy in Downloads. Browser cookies stay in the browser.
+
+If the local page stays open, check the extension's site access. If the mirror uses
+another file host or the page never shows a PDF, cancel the job, close its tab and
+try `:browser scihub` to save manually. Cancelling in Foli stops the transfer. Close
+the tab too to stop the extension waiting for a PDF.
+
+### Saving a PDF from the browser
+
+Some pages refuse automated requests or need your sign-in, for example through a university
+library. `foli download KEY --browser` opens the DOI or arXiv page in your browser instead.
+`--browser scihub` opens the paper on the first mirror in `scihub_urls`. Save the PDF from the
+browser into your downloads folder. Foli waits up to 10 minutes, checks the new PDF against the
+reference like any download and attaches it. Files that were already in the folder and PDFs of
+other papers are ignored. The browser's copy stays where it was saved. In the TUI, run `:browser`
+or `:browser scihub` on the current reference, and `:cancel` to stop waiting.
+
+Foli watches the XDG download folder (`XDG_DOWNLOAD_DIR` in `~/.config/user-dirs.dirs`), or
+`~/Downloads`. Set `browser_directory` under `[downloads]` to watch another folder. Pages open
+with `xdg-open`, or with the `browser` command under `[viewers]`.
 
 To use only first-party sources, set `providers = ["first_party"]` under `[downloads]` in
 `~/.config/foli/config.toml`. To stop automatic requests for future imports, set
@@ -326,6 +395,8 @@ An empty list disables all providers. Restart the TUI after changing these setti
 | --- | --- | --- |
 | See progress, sources and failure reasons | `:downloads` | `foli downloads --json` |
 | Download or retry a paper | `:download` | `foli download ITEM --json` |
+| Download directly from Sci-Hub | `:download scihub` | `foli download ITEM --provider scihub` |
+| Save through the extension | `f` then `b` or `:browser extension` | `foli download ITEM --browser extension` |
 | Cancel a queued or active job | `:cancel` | `foli download ITEM --cancel` |
 | See the saved file and its source | `f` | `foli show ITEM --json` |
 
@@ -503,6 +574,8 @@ filename = "{title} - {authors} ({year})"   # also {key}
 on_identifier_import = true
 providers = ["first_party", "scihub"]
 scihub_urls = ["https://sci-hub.st", "https://sci-hub.se"]
+scihub_extension = true                   # open the browser extension if every source fails
+# browser_directory = "~/Downloads"         # for --browser; default: the XDG download folder
 
 [clipboard]
 citation = "\\cite{{keys}}"                 # {keys} is replaced by key1,key2
@@ -517,6 +590,7 @@ If you already have a `[clipboard]` section, add `command` there.
 [viewers]
 pdf = "zathura"
 default = ["xdg-open", "{path}"]
+browser = "firefox"                         # web pages for download --browser
 
 [clipboard]
 command = ["xclip", "-selection", "clipboard"]

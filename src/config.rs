@@ -60,6 +60,20 @@ impl Paths {
         self.data_dir.join("library.lock")
     }
 
+    /// Where the browser saves files: the configured folder, the XDG download folder from
+    /// `user-dirs.dirs`, or `~/Downloads`.
+    pub fn browser_downloads(&self, configured: Option<&str>) -> Result<PathBuf> {
+        if let Some(path) = configured {
+            return self.expand(path);
+        }
+        let text = self
+            .config_dir
+            .parent()
+            .and_then(|config| std::fs::read_to_string(config.join("user-dirs.dirs")).ok())
+            .unwrap_or_default();
+        Ok(user_download_dir(&text, &self.home).unwrap_or_else(|| self.home.join("Downloads")))
+    }
+
     pub fn backups(&self) -> PathBuf {
         self.data_dir.join("backups")
     }
@@ -79,6 +93,19 @@ impl Paths {
             )))
         }
     }
+}
+
+/// A line such as `XDG_DOWNLOAD_DIR="$HOME/Downloads"`, as written by `xdg-user-dirs-update`.
+fn user_download_dir(text: &str, home: &Path) -> Option<PathBuf> {
+    text.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=")?;
+        let value = value.strip_prefix('"')?.strip_suffix('"')?;
+        let path = match value.strip_prefix("$HOME") {
+            Some(rest) => home.join(rest.trim_start_matches('/')),
+            None => PathBuf::from(value),
+        };
+        path.is_absolute().then_some(path)
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
@@ -225,6 +252,10 @@ pub struct Downloads {
     /// Mirrors tried in order. `scihub_url`, a single origin, is the earlier name.
     #[serde(alias = "scihub_url", deserialize_with = "one_or_more")]
     pub scihub_urls: Vec<String>,
+    /// Open the browser extension once every provider has failed, if Sci-Hub is one of them.
+    pub scihub_extension: bool,
+    /// The folder a browser download watches. By default the XDG download folder.
+    pub browser_directory: Option<String>,
 }
 
 /// A list, or a single string standing for a list of one.
@@ -243,12 +274,31 @@ fn one_or_more<'de, D: serde::Deserializer<'de>>(
     })
 }
 
+impl Downloads {
+    pub(crate) fn providers_for(&self, requested: Option<&str>) -> Result<&[String]> {
+        let Some(name) = requested else {
+            return Ok(&self.providers);
+        };
+        self.providers
+            .iter()
+            .find(|p| p.as_str() == name)
+            .map(std::slice::from_ref)
+            .ok_or_else(|| {
+                Error::config(format!(
+                    "Download provider '{name}' is not enabled in downloads.providers"
+                ))
+            })
+    }
+}
+
 impl Default for Downloads {
     fn default() -> Self {
         Self {
             on_identifier_import: true,
             providers: vec!["first_party".into(), "scihub".into()],
             scihub_urls: vec!["https://sci-hub.st".into(), "https://sci-hub.se".into()],
+            scihub_extension: true,
+            browser_directory: None,
         }
     }
 }
@@ -415,6 +465,45 @@ mod tests {
         assert!(load("scihub_urls = [\"https://a.test/path\"]").is_err());
         // Mirrors do not matter when the fallback is off.
         assert!(load("providers = [\"first_party\"]\nscihub_urls = []").is_ok());
+    }
+
+    #[test]
+    fn browser_downloads_use_the_setting_then_the_xdg_folder() {
+        let home = Path::new("/home/ada");
+        let text = "# comment\nXDG_DESKTOP_DIR=\"$HOME/Desktop\"\nXDG_DOWNLOAD_DIR=\"$HOME/Téléchargements\"\n";
+        assert_eq!(
+            user_download_dir(text, home).unwrap(),
+            Path::new("/home/ada/Téléchargements")
+        );
+        let absolute = "XDG_DOWNLOAD_DIR=\"/data/incoming\"";
+        assert_eq!(
+            user_download_dir(absolute, home).unwrap(),
+            Path::new("/data/incoming")
+        );
+        assert!(user_download_dir("XDG_DOWNLOAD_DIR=\"relative\"", home).is_none());
+        assert!(user_download_dir("", home).is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(|name| (name == "HOME").then(|| dir.path().into())).unwrap();
+        assert_eq!(
+            paths.browser_downloads(None).unwrap(),
+            dir.path().join("Downloads")
+        );
+        std::fs::create_dir_all(dir.path().join(".config")).unwrap();
+        std::fs::write(
+            dir.path().join(".config/user-dirs.dirs"),
+            "XDG_DOWNLOAD_DIR=\"$HOME/dl\"",
+        )
+        .unwrap();
+        assert_eq!(
+            paths.browser_downloads(None).unwrap(),
+            dir.path().join("dl")
+        );
+        assert_eq!(
+            paths.browser_downloads(Some("~/Inbox")).unwrap(),
+            dir.path().join("Inbox")
+        );
+        assert!(paths.browser_downloads(Some("Inbox")).is_err());
     }
 
     #[test]

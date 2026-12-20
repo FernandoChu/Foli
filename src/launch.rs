@@ -26,9 +26,6 @@ pub fn open_file(config: &Config, paths: &Paths, path: &Path) -> Result<()> {
         .get(&extension)
         .or_else(|| config.viewers.get("default"))
         .map_or_else(|| vec!["xdg-open".to_string()], |viewer| viewer.words());
-    if words.is_empty() {
-        return Err(Error::config("a command in [viewers] is empty"));
-    }
     let file = path.to_str().ok_or_else(|| {
         Error::new(
             Kind::Failure,
@@ -36,15 +33,31 @@ pub fn open_file(config: &Config, paths: &Paths, path: &Path) -> Result<()> {
             format!("{} is not valid UTF-8", path.display()),
         )
     })?;
+    view(&mut words, file, paths)
+}
+
+/// Open a web address with the `browser` command in [viewers], or with `xdg-open`.
+pub fn open_url(config: &Config, paths: &Paths, url: &str) -> Result<()> {
+    let mut words = config
+        .viewers
+        .get("browser")
+        .map_or_else(|| vec!["xdg-open".to_string()], |viewer| viewer.words());
+    view(&mut words, url, paths)
+}
+
+fn view(words: &mut Vec<String>, target: &str, paths: &Paths) -> Result<()> {
+    if words.is_empty() {
+        return Err(Error::config("a command in [viewers] is empty"));
+    }
     if words.iter().skip(1).any(|word| word.contains("{path}")) {
         for word in words.iter_mut().skip(1) {
-            *word = word.replace("{path}", file);
+            *word = word.replace("{path}", target);
         }
     } else {
-        words.push(file.to_string());
+        words.push(target.to_string());
     }
 
-    let mut child = command(&words, paths, "viewers")?
+    let mut child = command(words, paths, "viewers")?
         .stdin(Stdio::null())
         .process_group(0) // Ctrl-C in this terminal must not reach the viewer
         .spawn()

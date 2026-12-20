@@ -3,6 +3,7 @@
 //! Try arXiv or publisher links, then the configured DOI fallback. Each provider
 //! has its own request list. Only the DOI is sent to the fallback.
 
+pub mod browser;
 pub(crate) mod check;
 mod html;
 mod http;
@@ -58,6 +59,9 @@ pub struct Success {
 #[derive(Debug)]
 pub struct Failure {
     pub cancelled: bool,
+    /// Every source failed without a local error, and Sci-Hub was one of them. The browser
+    /// extension opens the same DOI there, so it may still succeed.
+    pub try_extension: bool,
     pub attempts: Vec<String>,
 }
 
@@ -78,6 +82,7 @@ pub fn fetch(
     {
         return Err(Failure {
             cancelled: false,
+            try_extension: false,
             attempts: vec![reason],
         });
     }
@@ -149,6 +154,7 @@ fn run(
             Err(Stop::Cancelled) => {
                 return Err(Failure {
                     cancelled: true,
+                    try_extension: false,
                     attempts,
                 });
             }
@@ -157,11 +163,16 @@ fn run(
         };
         attempts.push(format!("{provider}: {reason}"));
         if last {
-            break;
+            return Err(Failure {
+                cancelled: false,
+                try_extension: false,
+                attempts,
+            });
         }
     }
     Err(Failure {
         cancelled: false,
+        try_extension: request.doi.is_some() && request.providers.iter().any(|p| p == "scihub"),
         attempts,
     })
 }
@@ -379,26 +390,19 @@ impl Job<'_> {
     }
 
     fn verify(&mut self, size: u64) -> Result<(), Stop> {
-        let mut end = Vec::new();
-        self.file
-            .seek(SeekFrom::Start(size.saturating_sub(END_WINDOW)))
-            .and_then(|_| self.file.read_to_end(&mut end))
-            .map_err(|error| local("read", &error))?;
-        if !contains(&end, b"%%EOF") {
-            return Err(self.failed("the PDF is incomplete"));
-        }
-        let report = (self.engine.inspect)(self.file, &mut || (self.progress)(self.provider, size));
-        let report = match report {
-            Err(Stop::Failed(reason)) => return Err(self.failed(&reason)),
-            report => report?,
-        };
         // The fallback is a DOI lookup even for a preprint with a related article.
         let mut expected = *self.request;
         if self.provider == "scihub" {
             expected.arxiv = None;
         }
-        check::verify(&report, &expected).map_err(|reason| self.failed(&reason))?;
-        self.file.rewind().map_err(|error| local("read", &error))
+        let (provider, progress) = (self.provider, &mut *self.progress);
+        let result = accept(self.file, size, &expected, self.engine.inspect, &mut || {
+            progress(provider, size)
+        });
+        match result {
+            Err(Stop::Failed(reason)) => Err(self.failed(&reason)),
+            result => result,
+        }
     }
 
     fn next(&mut self, events: &Events, size: u64) -> Result<Event, Stop> {
@@ -454,6 +458,26 @@ impl Job<'_> {
     }
 }
 
+/// Check a complete file of `size` bytes that starts like a PDF, and leave it at its start.
+fn accept(
+    file: &mut File,
+    size: u64,
+    expected: &Request<'_>,
+    inspect: &Inspect,
+    keep_going: &mut dyn FnMut() -> bool,
+) -> Result<(), Stop> {
+    let mut end = Vec::new();
+    file.seek(SeekFrom::Start(size.saturating_sub(END_WINDOW)))
+        .and_then(|_| file.read_to_end(&mut end))
+        .map_err(|error| local("read", &error))?;
+    if !contains(&end, b"%%EOF") {
+        return Err(Stop::Failed("the PDF is incomplete".into()));
+    }
+    let report = inspect(file, keep_going)?;
+    check::verify(&report, expected).map_err(Stop::Failed)?;
+    file.rewind().map_err(|error| local("read", &error))
+}
+
 fn contains(bytes: &[u8], text: &[u8]) -> bool {
     bytes.windows(text.len()).any(|window| window == text)
 }
@@ -470,14 +494,17 @@ fn address(base: &str, id: &str) -> Url {
 
 /// arXiv's host for automated access. Old IDs are listed without their subject class.
 fn arxiv_address(id: &str) -> Url {
-    let id = match id.split_once('/') {
+    address("https://export.arxiv.org/pdf/", &arxiv_path(id))
+}
+
+fn arxiv_path(id: &str) -> String {
+    match id.split_once('/') {
         Some((archive, number)) => {
             let archive = archive.split('.').next().unwrap_or(archive);
             format!("{archive}/{number}")
         }
         None => id.to_string(),
-    };
-    address("https://export.arxiv.org/pdf/", &id)
+    }
 }
 
 /// Full-text links that the publisher registered with Crossref, with known PDFs first.
@@ -737,11 +764,32 @@ mod tests {
         // Every mirror is reported, and a local problem stops the search.
         let failed = play_into(file(), &request, &[], |_, _| true);
         assert_eq!(failed.failure().attempts.len(), 3);
+        assert!(failed.failure().try_extension);
         assert!(failed.failure().attempts[2].starts_with("scihub: up.test:"));
         let body = "%PDF-1.7\nno parser\n%%EOF";
         let local = play_into(file(), &request, &[(gone, 200, PDF, body)], |_, _| true);
         assert_eq!(local.failure().attempts.len(), 1);
+        assert!(!local.failure().try_extension);
         assert_eq!(local.requests, [gone]);
+    }
+
+    #[test]
+    fn the_extension_needs_every_source_to_fail_and_scihub_to_be_enabled() {
+        let offer = |providers: &[&str]| {
+            let providers = names(providers);
+            let file = tempfile::tempfile().unwrap();
+            let played = play_into(file, &by_doi(&providers), &[], |_, _| true);
+            played.failure().try_extension
+        };
+        assert!(offer(&["first_party", "scihub"]));
+        assert!(offer(&["scihub"]));
+        assert!(!offer(&["first_party"]));
+
+        let providers = names(&["first_party", "scihub"]);
+        let file = tempfile::tempfile().unwrap();
+        let cancelled = play_into(file, &by_doi(&providers), &[], |name, _| name != "scihub");
+        assert!(cancelled.failure().cancelled);
+        assert!(!cancelled.failure().try_extension);
     }
 
     #[test]
@@ -761,6 +809,7 @@ mod tests {
         request.doi = None;
         let missing = play_into(tempfile::tempfile().unwrap(), &request, &[], |_, _| true);
         assert!(missing.failure().attempts[0].contains("no DOI"));
+        assert!(!missing.failure().try_extension);
         assert!(missing.requests.is_empty());
     }
 

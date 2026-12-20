@@ -25,6 +25,12 @@ pub enum Job {
     Download {
         id: String,
         cancel: bool,
+        provider: Option<String>,
+    },
+    /// Waits for a PDF saved from the browser.
+    Browser {
+        id: String,
+        source: crate::pdf::browser::Source,
     },
     Recover,
     Review {
@@ -144,8 +150,8 @@ impl Jobs {
         let (paths, config) = (self.paths.clone(), self.config.clone());
         let sender = self.sender.clone();
         self.threads.retain(|thread| !thread.is_finished());
-        let detachable =
-            matches!(job, Job::Downloads) || matches!(&job,Job::Review{task,..} if !task.writing());
+        let detachable = matches!(job, Job::Downloads | Job::Browser { .. })
+            || matches!(&job,Job::Review{task,..} if !task.writing());
         self.detachable += usize::from(detachable);
         self.pending += 1;
         self.threads.push(std::thread::spawn(move || {
@@ -185,9 +191,15 @@ impl Jobs {
 fn run(job: Job, paths: Paths, config: Config) -> Done {
     let open = |write: bool| Library::open(paths.clone(), config.clone(), write);
     match job {
-        Job::Download { id, cancel } => {
+        Job::Download {
+            id,
+            cancel,
+            provider,
+        } => {
             let result = open(true)
-                .and_then(|mut lib| lib.request_download(&id, cancel, false))
+                .and_then(|mut lib| {
+                    lib.request_download_from(&id, cancel, false, provider.as_deref())
+                })
                 .map(|d| d.summary());
             if cancel {
                 Done::Finished(result)
@@ -195,6 +207,13 @@ fn run(job: Job, paths: Paths, config: Config) -> Done {
                 Done::Requested(result)
             }
         }
+        Job::Browser { id, source } => Done::Finished(open(true).and_then(|mut lib| {
+            let mut open_page = |url: &url::Url| {
+                launch::open_url(&config, &paths, url.as_str()).map_err(|error| error.message)
+            };
+            let job = lib.browser_download(&id, source, &mut open_page)?;
+            Ok(format!("PDF  {}  ·  :downloads for details", job.summary()))
+        })),
         Job::Downloads => Done::Finished(open(true).and_then(|mut lib| {
             lib.resume_downloads()?;
             let last = lib.downloads()?.pop();

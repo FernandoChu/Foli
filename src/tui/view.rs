@@ -756,10 +756,15 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
         Mode::Files(files) if files.confirm.is_some() => {
             ("FILES", &[("y/Enter", "Yes"), ("Any other key", "No")])
         }
+        Mode::Files(files) if files.item.attachments.is_empty() => (
+            "FILES",
+            &[("b", "Download PDF"), ("a", "Add"), ("Esc", "Close")],
+        ),
         Mode::Files(_) => (
             "FILES",
             &[
                 ("Enter", "Open"),
+                ("b", "Download PDF"),
                 ("p", "Primary"),
                 ("l", "Relink"),
                 ("r", "Rename"),
@@ -1054,6 +1059,12 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
     let width = usize::from(outer.min(area.width)).saturating_sub(2);
 
     let mut entries: Vec<Vec<Line>> = Vec::new();
+    if attachments.is_empty() {
+        entries.push(vec![
+            styled("No files yet. Press F to attach one.", DIM),
+            styled("Press b for the browser extension.", DIM),
+        ]);
+    }
     for (index, (file, status)) in attachments.iter().zip(&files.status).enumerate() {
         let style = if index == files.cursor {
             REVERSED

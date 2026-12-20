@@ -712,6 +712,44 @@ fn files_open_with_f_and_attach_with_shift_f() {
 }
 
 #[test]
+fn files_download_with_b_even_before_the_first_attachment() {
+    // No DOI, so the extension reports the problem without launching a browser.
+    let mut s = Session::new(&[
+        r#"{"key":"paper","title":"Paper","type":"preprint","identifiers":[{"scheme":"arxiv","value":"1706.03762"}]}"#,
+    ]);
+    s.keys("f");
+    s.shows("Files of paper");
+    s.shows("b Download PDF");
+    s.keys("jkdD");
+    s.press(KeyCode::Enter);
+    s.shows("No files yet");
+    s.keys("b");
+    assert!(matches!(s.app.mode, Mode::Normal));
+    s.shows("Waiting for the Foli extension");
+    s.finish_jobs();
+    let job = s.other().downloads().unwrap().pop().unwrap();
+    assert_eq!(job.key, "paper");
+    assert_eq!(job.state, "failed");
+    assert!(job.attempts[0].starts_with("browser:"));
+
+    let path = s.path("manual.pdf");
+    fs::write(&path, "existing paper").unwrap();
+    s.other()
+        .attach("paper", &path, &Default::default())
+        .unwrap();
+    s.keys("fD");
+    s.shows("Delete this copy");
+    s.keys("b");
+    assert!(matches!(s.app.mode, Mode::Files(_)));
+    assert_eq!(s.app.working(), 0);
+    s.shows("b Download PDF");
+    s.keys("b");
+    s.finish_jobs();
+    assert_eq!(s.other().downloads().unwrap()[0].state, "skipped");
+    assert_eq!(s.item("paper").attachments.len(), 1);
+}
+
+#[test]
 fn the_files_list_shows_whole_names_at_any_width() {
     let mut s = Session::new(&[ONE]);
     let long = "Directed univalence in simplicial homotopy type theory - Gratzer et al. (2026)";
@@ -1006,6 +1044,22 @@ fn startup_replays_pending_exports_and_reports_show_in_the_tui() {
         s.shows(title);
         s.press(KeyCode::Esc);
     }
+}
+
+#[test]
+fn direct_download_and_browser_accept_a_source() {
+    let mut s = Session::new(&[
+        r#"{"key":"paper","title":"Paper","type":"preprint","identifiers":[{"scheme":"arxiv","value":"1706.03762"}]}"#,
+    ]);
+    s.keys(":download scihub");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    let job = s.other().downloads().unwrap().pop().unwrap();
+    assert_eq!(job.requested_provider.as_deref(), Some("scihub"));
+    assert_eq!(job.attempts, ["scihub: skipped, there is no DOI"]);
+    s.keys(":browser scihub");
+    s.press(KeyCode::Enter);
+    s.shows("the downloads folder");
 }
 
 #[test]

@@ -204,7 +204,7 @@ impl Library {
                             .iter()
                             .any(|id| matches!(id.scheme, Scheme::Doi | Scheme::Arxiv))
                     {
-                        downloads::enqueue(db, &change.value.item.id)?;
+                        downloads::enqueue(db, &change.value.item.id, None)?;
                     }
                     Ok(change)
                 });

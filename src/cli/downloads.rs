@@ -70,9 +70,42 @@ pub(super) fn list() -> Result<Response> {
     Ok(Response::new(json!({"downloads":downloads}), text))
 }
 
-pub(super) fn request(item: &str, cancel: bool, dry: bool) -> Result<Response> {
+pub(super) fn browser(item: &str, source: crate::pdf::browser::Source) -> Result<Response> {
+    let mut library = open(true)?;
+    let directory = library.browser_directory(source)?;
+    let (config, paths) = (library.config.clone(), library.paths.clone());
+    let minutes = crate::library::downloads::BROWSER_WAIT.as_secs() / 60;
+    let mut open_page = |url: &url::Url| {
+        if let Some(directory) = &directory {
+            eprintln!(
+                "Opening {url}\nSave the PDF in {}. Waiting up to {minutes} minutes; press Ctrl-C to stop.",
+                directory.display()
+            );
+        } else {
+            eprintln!(
+                "Waiting up to {minutes} minutes for a direct PDF transfer from the Foli extension. Press Ctrl-C to stop."
+            );
+        }
+        crate::launch::open_url(&config, &paths, url.as_str()).map_err(|error| error.message)
+    };
+    let job = library.browser_download(item, source, &mut open_page)?;
+    let mut response = Response::new(json!(job), format!("{}\n", job.summary()));
+    if !matches!(job.state.as_str(), "saved" | "skipped") {
+        response.error = Some(
+            Error::new(Kind::Failure, "download_failed", "PDF was not attached").retryable(true),
+        );
+    }
+    Ok(response)
+}
+
+pub(super) fn request(
+    item: &str,
+    cancel: bool,
+    dry: bool,
+    provider: Option<&str>,
+) -> Result<Response> {
     let mut library = open(!dry)?;
-    let mut job = library.request_download(item, cancel, dry)?;
+    let mut job = library.request_download_from(item, cancel, dry, provider)?;
     if !dry && !cancel {
         job = library.run_download(&job.item_id)?;
     }
