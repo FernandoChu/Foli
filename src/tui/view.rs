@@ -464,15 +464,14 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
             org.notes.lines().next().unwrap_or_default().to_owned(),
         ),
     ];
-    let published: Vec<&str> = [
-        item.issued.as_deref(),
-        item.text(TextField::ContainerTitle),
-        item.text(TextField::Publisher),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
-    facts.push(("Published", published.join(", ")));
+    // The same labels as in the editor.
+    for (name, value) in [
+        ("Date", item.issued.as_deref()),
+        ("Published in", item.text(TextField::ContainerTitle)),
+        ("Publisher", item.text(TextField::Publisher)),
+    ] {
+        facts.push((name, value.unwrap_or_default().to_owned()));
+    }
     let identifiers: Vec<String> = item
         .identifiers
         .iter()

@@ -334,6 +334,22 @@ fn details_follow_the_terminal_width() {
 }
 
 #[test]
+fn details_show_date_venue_and_publisher_on_separate_lines() {
+    let mut s = Session::new(&[
+        r#"{"type":"conference_paper","title":"Alpha","key":"one","issued":"2011-09",
+            "container_title":"Proceedings","publisher":"Springer"}"#,
+        r#"{"type":"book","title":"Beta","key":"two","year":1999}"#,
+    ]);
+    s.shows("Date          2011-09 ");
+    s.shows("Published in  Proceedings ");
+    s.shows("Publisher     Springer ");
+    s.keys("j");
+    s.shows("Date          1999 ");
+    let screen = s.screen();
+    assert!(!screen.contains("Published in") && !screen.contains("Publisher"));
+}
+
+#[test]
 fn details_beside_the_list_wrap_long_values() {
     let people: Vec<String> = (1..=8)
         .map(|n| format!(r#"{{"family":"Family{n}","given":"Given"}}"#))
