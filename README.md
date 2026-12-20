@@ -89,6 +89,7 @@ To add your first reference, press `a`, type a title, move with `Tab`, and save 
 is previewed as you type. Press `f`, enter a path (`Tab` completes it), check the proposed
 destination and press `Enter`. `Enter` opens the file and `y` copies the key.
 
+The library lists each reference's title, authors, year, file type and citation key.
 Foli remembers the sort order, details panel and column preferences. Use `:width key 24` to
 reserve 24 characters for citation keys or `:width authors hide` to hide authors. Either column
 accepts `auto` to restore automatic sizing. The title fills the remaining space.

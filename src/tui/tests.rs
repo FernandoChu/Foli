@@ -247,8 +247,10 @@ fn column_choices_survive_restart_and_invalid_input() {
     session.shows("sort year desc");
     let screen = session.screen();
     let header = screen.lines().nth(1).unwrap();
-    assert_eq!(header.find("Year"), Some(25));
-    assert!(!header.contains("Authors"));
+    let names: Vec<&str> = header.split_whitespace().collect();
+    assert_eq!(names, ["Title", "Year", "File", "Citation", "key"]);
+    // The key takes the last 22 of the 80 columns.
+    assert_eq!(header.find("Citation key"), Some(58));
 
     session.keys(":width key 1");
     session.press(KeyCode::Enter);
@@ -256,17 +258,17 @@ fn column_choices_survive_restart_and_invalid_input() {
     assert_eq!(session.app.columns.key, Some(22));
     session.keys(":width authors auto");
     session.press(KeyCode::Enter);
-    session.shows("Authors");
+    let screen = session.screen();
+    let names: Vec<&str> = screen.lines().nth(1).unwrap().split_whitespace().collect();
+    assert_eq!(
+        names,
+        ["Title", "Authors", "Year", "File", "Citation", "key"]
+    );
     session.keys(":width key hide");
     session.press(KeyCode::Enter);
-    assert!(
-        session
-            .screen()
-            .lines()
-            .nth(1)
-            .unwrap()
-            .starts_with("  Year")
-    );
+    let screen = session.screen();
+    let names: Vec<&str> = screen.lines().nth(1).unwrap().split_whitespace().collect();
+    assert_eq!(names, ["Title", "Authors", "Year", "File"]);
 }
 
 #[test]

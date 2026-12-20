@@ -163,7 +163,7 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App) {
     line(frame, header, 0, header_line(app, area.width.into()));
 
     let widths = Widths::new(area.width.into(), app.columns);
-    let titles = widths.row(" ", "Citation key", "Year", "Authors", "Title", "File");
+    let titles = widths.row(" ", "Title", "Authors", "Year", "File", "Citation key");
     frame.render_widget(
         styled(titles, BOLD.add_modifier(Modifier::UNDERLINED)),
         columns,
@@ -185,11 +185,11 @@ fn library(frame: &mut Frame, area: Rect, app: &mut App) {
         };
         let text = widths.row(
             if selected { "*" } else { " " },
-            &item.key,
-            &year(item),
-            &authors(item),
             item.title(),
+            &authors(item),
+            &year(item),
             &file_mark(item),
+            &item.key,
         );
         let mut style = if selected { WARNING } else { Style::new() };
         if current {
@@ -252,26 +252,24 @@ impl Widths {
     fn row(
         &self,
         mark: &str,
-        key: &str,
-        year: &str,
-        authors: &str,
         title: &str,
+        authors: &str,
+        year: &str,
         file: &str,
+        key: &str,
     ) -> String {
-        let mut text = format!("{} ", pad(mark, 1));
-        if self.key > 0 {
-            text.push_str(&pad(key, self.key));
-            text.push(' ');
-        }
-        text.push_str(&pad(year, 4));
-        text.push(' ');
+        let mut text = format!("{} {} ", pad(mark, 1), pad(title, self.title));
         if self.authors > 0 {
             text.push_str(&pad(authors, self.authors));
             text.push(' ');
         }
-        text.push_str(&pad(title, self.title));
+        text.push_str(&pad(year, 4));
         text.push(' ');
         text.push_str(&pad(file, 5));
+        if self.key > 0 {
+            text.push(' ');
+            text.push_str(&pad(key, self.key));
+        }
         text
     }
 }
