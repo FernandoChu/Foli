@@ -313,6 +313,10 @@ Foli tries arXiv or the publisher first. If that fails, **the default fallback s
 Sci-Hub**. It sends no publisher cookies, credentials or local record details. An arXiv record
 can supply a related publication DOI. Without a DOI the fallback is skipped.
 
+Sci-Hub mirrors come and go, so `scihub_urls` lists several. Foli tries them in order and stops
+at the first valid PDF. Each failed mirror appears in the download's attempts. If every mirror
+fails, add a working one to the list. An older configuration with a single `scihub_url` still works.
+
 To use only first-party sources, set `providers = ["first_party"]` under `[downloads]` in
 `~/.config/foli/config.toml`. To stop automatic requests for future imports, set
 `on_identifier_import = false`. Explicit requests still work with the configured providers.
@@ -498,7 +502,7 @@ filename = "{title} - {authors} ({year})"   # also {key}
 [downloads]
 on_identifier_import = true
 providers = ["first_party", "scihub"]
-scihub_url = "https://sci-hub.se"
+scihub_urls = ["https://sci-hub.st", "https://sci-hub.se"]
 
 [clipboard]
 citation = "\\cite{{keys}}"                 # {keys} is replaced by key1,key2

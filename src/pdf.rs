@@ -45,8 +45,8 @@ pub struct Request<'a> {
     /// CSL-JSON as returned by DOI.org.
     pub doi_record: Option<&'a str>,
     pub providers: &'a [String],
-    /// HTTPS origin for DOI fallback.
-    pub scihub_url: &'a str,
+    /// HTTPS origins for the DOI fallback, tried in order.
+    pub scihub_urls: &'a [String],
 }
 
 #[derive(Debug)]
@@ -192,7 +192,24 @@ impl Job<'_> {
         let Some(doi) = self.request.doi else {
             return Err(Stop::Failed("skipped, there is no DOI".into()));
         };
-        let mut reader = Url::parse(self.request.scihub_url)
+        let Some((last, earlier)) = self.request.scihub_urls.split_last() else {
+            return Err(Stop::Local("no fallback mirror is configured".into()));
+        };
+        for mirror in earlier {
+            match self.mirror(mirror, doi) {
+                Err(Stop::Failed(reason) | Stop::Retry(reason, _)) => {
+                    self.attempts.push(format!("{}: {reason}", self.provider));
+                }
+                result => return result,
+            }
+        }
+        self.mirror(last, doi)
+    }
+
+    /// Look up the DOI on one mirror, which gets the full time limit to itself.
+    fn mirror(&mut self, origin: &str, doi: &str) -> Result<(), Stop> {
+        self.deadline = Instant::now() + PROVIDER_LIMIT;
+        let mut reader = Url::parse(origin)
             .ok()
             .filter(|url| url.scheme() == "https" && url.path() == "/" && url.query().is_none())
             .and_then(http::secure)
@@ -501,6 +518,8 @@ mod tests {
     const SECOND: &str = "https://pub.test/x";
     const LANDING: &str = "https://doi.org/10.1000/x";
     const DECLARED: &str = "https://pub.test/declared.pdf";
+    static MIRROR: std::sync::LazyLock<Vec<String>> =
+        std::sync::LazyLock::new(|| vec!["https://unused.test".into()]);
 
     const PDF: &str = "application/pdf";
     const HTML: &str = "text/html";
@@ -613,7 +632,7 @@ mod tests {
             arxiv: None,
             doi_record: Some(RECORD),
             providers,
-            scihub_url: "https://unused.test",
+            scihub_urls: &MIRROR,
         }
     }
 
@@ -685,6 +704,44 @@ mod tests {
         let bad = play(&[(LANDING, 200, HTML, LOGIN), (reader, 200, PDF, OTHER)]);
         assert_eq!(bad.failure().attempts.len(), 4);
         assert!(bad.failure().attempts[3].contains("different publication"));
+    }
+
+    #[test]
+    fn fallback_mirrors_are_tried_in_order_until_one_has_the_paper() {
+        let providers = names(&["scihub"]);
+        let mirrors = names(&["https://gone.test", "https://slow.test", "https://up.test"]);
+        let request = Request {
+            scihub_urls: &mirrors,
+            ..by_doi(&providers)
+        };
+        let gone = "https://gone.test/10.1000/x";
+        let slow = "https://slow.test/10.1000/x";
+        let up = "https://up.test/10.1000/x";
+        let file = || tempfile::tempfile().unwrap();
+        let responses = [
+            (slow, 503, HTML, ""),
+            (slow, 503, HTML, ""),
+            (slow, 503, HTML, ""),
+            (up, 200, PDF, GOOD),
+            (up, 200, PDF, GOOD),
+        ];
+        let played = play_into(file(), &request, &responses, |_, _| true);
+        assert_eq!(played.success().provider, "scihub");
+        let attempts = &played.success().attempts;
+        assert_eq!(attempts.len(), 2);
+        assert!(attempts[0].starts_with("scihub: gone.test: no such page"));
+        assert!(attempts[1].starts_with("scihub: slow.test: HTTP status 503"));
+        assert_eq!(played.requests, [gone, slow, slow, slow, up]);
+        assert_eq!(played.saved, GOOD);
+
+        // Every mirror is reported, and a local problem stops the search.
+        let failed = play_into(file(), &request, &[], |_, _| true);
+        assert_eq!(failed.failure().attempts.len(), 3);
+        assert!(failed.failure().attempts[2].starts_with("scihub: up.test:"));
+        let body = "%PDF-1.7\nno parser\n%%EOF";
+        let local = play_into(file(), &request, &[(gone, 200, PDF, body)], |_, _| true);
+        assert_eq!(local.failure().attempts.len(), 1);
+        assert_eq!(local.requests, [gone]);
     }
 
     #[test]

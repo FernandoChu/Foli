@@ -305,7 +305,7 @@ mod tests {
             arxiv,
             doi_record: None,
             providers: &[],
-            scihub_url: "",
+            scihub_urls: &[],
         }
     }
 

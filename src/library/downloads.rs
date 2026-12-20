@@ -349,7 +349,7 @@ impl Library {
             arxiv: paper.arxiv.as_deref(),
             doi_record: paper.record.as_deref(),
             providers: &config.providers,
-            scihub_url: &config.scihub_url,
+            scihub_urls: &config.scihub_urls,
         };
         let mut last = None;
         let mut last_value = None;

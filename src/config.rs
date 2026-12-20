@@ -222,7 +222,25 @@ impl Default for Config {
 pub struct Downloads {
     pub on_identifier_import: bool,
     pub providers: Vec<String>,
-    pub scihub_url: String,
+    /// Mirrors tried in order. `scihub_url`, a single origin, is the earlier name.
+    #[serde(alias = "scihub_url", deserialize_with = "one_or_more")]
+    pub scihub_urls: Vec<String>,
+}
+
+/// A list, or a single string standing for a list of one.
+fn one_or_more<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMore {
+        One(String),
+        More(Vec<String>),
+    }
+    Ok(match OneOrMore::deserialize(deserializer)? {
+        OneOrMore::One(url) => vec![url],
+        OneOrMore::More(urls) => urls,
+    })
 }
 
 impl Default for Downloads {
@@ -230,7 +248,7 @@ impl Default for Downloads {
         Self {
             on_identifier_import: true,
             providers: vec!["first_party".into(), "scihub".into()],
-            scihub_url: "https://sci-hub.se".into(),
+            scihub_urls: vec!["https://sci-hub.st".into(), "https://sci-hub.se".into()],
         }
     }
 }
@@ -299,19 +317,28 @@ impl Config {
                 )));
             }
         }
-        if providers.iter().any(|p| p == "scihub")
-            && !url::Url::parse(&config.downloads.scihub_url).is_ok_and(|url| {
-                url.scheme() == "https"
-                    && url.username().is_empty()
-                    && url.password().is_none()
-                    && url.path() == "/"
-                    && url.query().is_none()
-                    && url.fragment().is_none()
-            })
-        {
-            return Err(Error::config(
-                "downloads.scihub_url must be an HTTPS origin",
-            ));
+        if providers.iter().any(|p| p == "scihub") {
+            let urls = &config.downloads.scihub_urls;
+            if urls.is_empty() {
+                return Err(Error::config(
+                    "downloads.scihub_urls needs at least one mirror while scihub is a provider",
+                ));
+            }
+            for (index, mirror) in urls.iter().enumerate() {
+                let origin = url::Url::parse(mirror).is_ok_and(|url| {
+                    url.scheme() == "https"
+                        && url.username().is_empty()
+                        && url.password().is_none()
+                        && url.path() == "/"
+                        && url.query().is_none()
+                        && url.fragment().is_none()
+                });
+                if !origin || urls[..index].contains(mirror) {
+                    return Err(Error::config(format!(
+                        "downloads.scihub_urls must list distinct HTTPS origins: {mirror}"
+                    )));
+                }
+            }
         }
         Ok(config)
     }
@@ -350,6 +377,44 @@ mod tests {
         assert_eq!(config.citekeys.formula, "auth");
         assert_eq!(config.exports.len(), 1);
         assert!(toml::from_str::<Config>("[citekeys]\nformla = \"auth\"").is_err());
+    }
+
+    #[test]
+    fn fallback_mirrors_are_a_list_and_accept_the_earlier_single_origin() {
+        let default = Config::default().downloads.scihub_urls;
+        assert_eq!(default, ["https://sci-hub.st", "https://sci-hub.se"]);
+        let list: Config =
+            toml::from_str("[downloads]\nscihub_urls = [\"https://a.test\", \"https://b.test\"]")
+                .unwrap();
+        assert_eq!(
+            list.downloads.scihub_urls,
+            ["https://a.test", "https://b.test"]
+        );
+        let single: Config =
+            toml::from_str("[downloads]\nscihub_url = \"https://a.test\"").unwrap();
+        assert_eq!(single.downloads.scihub_urls, ["https://a.test"]);
+
+        let home = tempfile::tempdir().unwrap();
+        let paths = Paths::resolve(|name| (name == "HOME").then(|| home.path().into())).unwrap();
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        let load = |downloads: &str| {
+            std::fs::write(
+                paths.config_dir.join("config.toml"),
+                format!("[downloads]\n{downloads}"),
+            )
+            .unwrap();
+            Config::load(&paths).map(|config| config.downloads.scihub_urls)
+        };
+        assert_eq!(
+            load("scihub_url = \"https://a.test\"").unwrap(),
+            ["https://a.test"]
+        );
+        assert!(load("scihub_urls = []").is_err());
+        assert!(load("scihub_urls = [\"https://a.test\", \"https://a.test\"]").is_err());
+        assert!(load("scihub_urls = [\"https://a.test\", \"http://b.test\"]").is_err());
+        assert!(load("scihub_urls = [\"https://a.test/path\"]").is_err());
+        // Mirrors do not matter when the fallback is off.
+        assert!(load("providers = [\"first_party\"]\nscihub_urls = []").is_ok());
     }
 
     #[test]
