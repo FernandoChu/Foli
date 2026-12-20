@@ -50,6 +50,7 @@ actions! {
     Fetch "fetch" ["R"] "Review fresh provider metadata";
     Add "add" ["a"] "Add a reference";
     Trash "trash" ["d"] "Move to trash or restore from trash";
+    Purge "purge" ["D"] "Permanently delete from trash";
     ToggleTrash "toggle_trash" ["T"] "Switch between library and trash";
     Undo "undo" ["u"] "Preview the last reversible action";
     Edit "edit" ["e"] "Edit the reference";

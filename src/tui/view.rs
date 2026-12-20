@@ -642,6 +642,7 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
                     "TRASH",
                     &[
                         (Action::Trash, "Restore"),
+                        (Action::Purge, "Purge"),
                         (Action::ToggleTrash, "Library"),
                         (Action::Undo, "Undo"),
                         (Action::Help, "Help"),
@@ -674,6 +675,16 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
             (name, &[("", "Waiting for the next key")])
         }
         Mode::Review(screen) => match screen.as_ref() {
+            Review::Purge { records, .. } if records.iter().any(|r| !r.removed.is_empty()) => (
+                "PURGE",
+                &[
+                    ("y/Enter", "Confirm"),
+                    ("f", "Toggle copies"),
+                    ("Esc", "Cancel"),
+                    ("j/k", "Scroll"),
+                ],
+            ),
+            Review::Purge { .. } => ("PURGE", CONFIRM),
             Review::Report { confirm: None, .. } => {
                 ("REPORT", &[("j/k", "Scroll"), ("Esc", "Close")])
             }
@@ -1279,13 +1290,60 @@ fn help(frame: &mut Frame, area: Rect, app: &App, scroll: &mut usize) {
     frame.render_widget(Paragraph::new(visible), area);
 }
 
-fn review(frame: &mut Frame, area: Rect, screen: &Review) {
+fn review(frame: &mut Frame, area: Rect, screen: &mut Review) {
     let width = usize::from(area.width);
     let height = usize::from(area.height);
     let mut show = |row: usize, text: &str, style: Style| {
         line(frame, area, row as u16, styled(fit(text, width), style))
     };
     match screen {
+        Review::Purge {
+            records,
+            delete_files,
+            scroll,
+            ..
+        } => {
+            let count = records.len();
+            let noun = if count == 1 {
+                "reference"
+            } else {
+                "references"
+            };
+            show(0, &format!("Permanently delete {count} {noun}?"), ERROR);
+            show(1, "This cannot be undone.", WARNING);
+            let copies: usize = records.iter().map(|r| r.removed.len()).sum();
+            if *delete_files {
+                let noun = if copies == 1 { "copy" } else { "copies" };
+                show(2, &format!("Delete {copies} {noun} from disk"), ERROR);
+            } else if copies > 0 {
+                show(2, "Keep files on disk. Press f to toggle.", DIM);
+            } else if records.iter().any(|r| !r.kept.is_empty()) {
+                show(2, "All files will stay on disk.", DIM);
+            }
+            let mut rows = Vec::new();
+            let mut add = |text: String, style| {
+                let (lines, _) = Input::multiline(&crate::text::printable(&text)).wrapped(width);
+                rows.extend(lines.into_iter().map(|line| (line, style)));
+            };
+            for record in records {
+                add(format!("{} {}", record.key, record.title), BOLD);
+                for path in &record.removed {
+                    if *delete_files {
+                        add(format!("  Delete copy  {path}"), WARNING);
+                    } else {
+                        add(format!("  Keep file  {path}"), DIM);
+                    }
+                }
+                for path in &record.kept {
+                    add(format!("  Keep file  {path}"), DIM);
+                }
+            }
+            let room = height.saturating_sub(4);
+            *scroll = (*scroll).min(rows.len().saturating_sub(room));
+            for (i, (line, style)) in rows.iter().skip(*scroll).take(room).enumerate() {
+                show(i + 4, line, *style);
+            }
+        }
         Review::Input(_) | Review::Note { .. } => {
             let field = match screen {
                 Review::Note { input, key, .. } => {

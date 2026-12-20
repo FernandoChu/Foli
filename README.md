@@ -80,6 +80,7 @@ means more shortcuts are available. Press `?` in the library for the full list.
 | `v` / `Space` | Select a range / select one reference. `y`, `Y` and `x` use the selection |
 | `d` | Move the current reference or selection to trash, or restore it from trash |
 | `T` | Switch between the library and trash |
+| `D` in Trash | Review permanent deletion of the current reference or selection |
 | `u` | Review the last action available for undo |
 | `Tab` | Show or hide details |
 | `Esc` | Clear the selection, then the search |
@@ -480,7 +481,12 @@ Scripts can pass the preview's `data.token` to `foli undo --if-action TOKEN`. A 
 conflicting edit prevents the entire undo. Single metadata edits, imports, attachment changes,
 merges and permanent removal have no undo step.
 
-To permanently remove a trashed reference, preview with `foli purge KEY --dry-run`, then use
+To permanently delete references, open Trash with `T`, highlight a reference or select
+several, then press `D`. Review the list with `j` and `k`. Files stay on disk by default.
+Press `f` to include eligible copies and review which files will be deleted or kept.
+Confirm with `y` or `Enter`, or cancel with `Esc`. **Permanent deletion cannot be undone.**
+
+From the CLI, preview with `foli purge KEY --dry-run`, then use
 `foli purge KEY --confirm`. Files stay on disk unless you also request `--delete-files`. Only
 unmodified copies made by Foli and unused by other references are eligible for deletion.
 
@@ -599,7 +605,7 @@ command = ["xclip", "-selection", "clipboard"]
 Change keys in `~/.config/foli/keybindings.toml`. A listed action gets exactly the given keys, and an
 empty list disables it. Press `?` to see every action. The names are `down`, `up`, `page_down`,
 `page_up`, `first`, `last`, `search`, `sort`, `reverse`, `details`, `add`, `import`, `collections`, `note`, `fetch`, `edit`, `attach`, `files`,
-`open`, `copy_key`, `copy_menu`, `export`, `visual`, `toggle`, `trash`, `toggle_trash`, `undo`,
+`open`, `copy_key`, `copy_menu`, `export`, `visual`, `toggle`, `trash`, `purge`, `toggle_trash`, `undo`,
 `clear`, `refresh`, `command`, `help`
 and `quit`. Keys inside the editor and dialogs are fixed.
 

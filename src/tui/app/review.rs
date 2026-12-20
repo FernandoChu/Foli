@@ -1,7 +1,7 @@
 //! Review screens and their background operations. A late network result
 //! belongs to its request and must never replace a newer editor or review.
 use super::*;
-use crate::library::recovery::Target;
+use crate::library::recovery::{PurgeMode, Purged, Target};
 use crate::library::{
     Added,
     imports::{Draft, Refresh, looks_like_bib},
@@ -10,6 +10,12 @@ use crate::library::{
 
 #[derive(Debug)]
 pub enum Review {
+    Purge {
+        targets: Vec<Target>,
+        records: Vec<Purged>,
+        delete_files: bool,
+        scroll: usize,
+    },
     Report {
         title: String,
         lines: Vec<String>,
@@ -100,6 +106,8 @@ pub enum Task {
     Diagnostics,
     Backup,
     Trash(Vec<Target>, bool),
+    PreviewPurge(Vec<Target>),
+    Purge(Vec<Target>, BTreeSet<String>),
     Undo(String),
     Lookup(String),
     Recheck {
@@ -131,6 +139,7 @@ impl Task {
                 | Self::SaveSearch(_)
                 | Self::RemoveSearch(_)
                 | Self::Trash(..)
+                | Self::Purge(..)
                 | Self::Undo(_)
                 | Self::Save(_)
                 | Self::Apply(_)
@@ -228,6 +237,31 @@ impl Task {
                     outcome.export_error,
                 )
             }
+            Self::PreviewPurge(targets) => {
+                let records = library.purge_many(&targets, PurgeMode::Preview)?.value;
+                Ok(Update::Screen(Review::Purge {
+                    targets,
+                    records,
+                    delete_files: false,
+                    scroll: 0,
+                }))
+            }
+            Self::Purge(targets, copies) => {
+                let result = library.purge_many(&targets, PurgeMode::Confirmed(&copies))?;
+                let removed: usize = result.value.iter().map(|record| record.removed.len()).sum();
+                let kept: usize = result.value.iter().map(|record| record.kept.len()).sum();
+                let count = result.value.len();
+                let noun = if count == 1 {
+                    "reference"
+                } else {
+                    "references"
+                };
+                let mut message = format!("Permanently deleted {count} {noun}");
+                if removed + kept > 0 {
+                    message.push_str(&format!("  ·  Files deleted {removed}, kept {kept}"));
+                }
+                done(message, result.export_error)
+            }
             Self::Undo(token) => {
                 let outcome = library.undo(Some(&token), false)?;
                 done(
@@ -305,7 +339,7 @@ impl App {
         self.start_review(task, None)
     }
 
-    pub(super) fn confirm_trash(&mut self) {
+    pub(super) fn confirm_trash(&mut self, purge: bool) {
         let mut targets = Vec::new();
         let mut lines = Vec::new();
         for id in self.targets() {
@@ -318,6 +352,10 @@ impl App {
         }
         if targets.is_empty() {
             return self.info("Select a reference first");
+        }
+        if purge {
+            // Checking file hashes can take time on large PDFs.
+            return self.maintenance(Task::PreviewPurge(targets));
         }
         let verb = if self.trash {
             "Restore from trash"
@@ -399,7 +437,10 @@ impl App {
                     message.push_str("  ·  :downloads for PDF progress");
                     self.jobs.start(Job::Downloads);
                 }
-                if matches!(previous.as_deref(), Some(Review::Report { .. })) {
+                if matches!(
+                    previous.as_deref(),
+                    Some(Review::Report { .. } | Review::Purge { .. })
+                ) {
                     self.selected.clear();
                     self.anchor = None;
                 }
@@ -496,6 +537,31 @@ impl App {
             return;
         }
         match screen.as_mut() {
+            Review::Purge {
+                targets,
+                records,
+                delete_files,
+                scroll,
+            } => {
+                if key.code == KeyCode::Char('n') {
+                    return;
+                }
+                if confirms(&key) {
+                    let copies = records
+                        .iter()
+                        .filter(|_| *delete_files)
+                        .flat_map(|record| record.removed.iter().cloned())
+                        .collect();
+                    let task = Task::Purge(targets.clone(), copies);
+                    return self.start_review(task, Some(*screen));
+                }
+                if key.code == KeyCode::Char('f') && records.iter().any(|r| !r.removed.is_empty()) {
+                    *delete_files = !*delete_files;
+                    *scroll = 0;
+                }
+                // The view clamps scrolling after wrapping long file paths.
+                scroll_by(scroll, usize::MAX);
+            }
             Review::Report {
                 lines,
                 scroll,

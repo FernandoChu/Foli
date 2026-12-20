@@ -307,8 +307,16 @@ impl Library {
 pub struct Purged {
     pub id: String,
     pub key: String,
+    #[serde(skip)]
+    pub(crate) title: String,
     pub kept: Vec<String>,
     pub removed: Vec<String>,
+}
+
+pub(crate) enum PurgeMode<'a> {
+    Single { delete_files: bool, dry_run: bool },
+    Preview,
+    Confirmed(&'a BTreeSet<String>),
 }
 
 /// Whether a file can go together with its reference, without asking about each one.
@@ -421,47 +429,100 @@ impl Library {
         delete_files: bool,
         dry_run: bool,
     ) -> Result<Outcome<Purged>> {
+        let mut result = self.purge_many(
+            std::slice::from_ref(target),
+            PurgeMode::Single {
+                delete_files,
+                dry_run,
+            },
+        )?;
+        Ok(Outcome {
+            value: result.value.pop().expect("one purge target"),
+            warnings: result.warnings,
+            export_error: result.export_error,
+        })
+    }
+
+    /// Check the entire selection before deleting any rows. Otherwise removing
+    /// the first record could change another's revision or make a shared file
+    /// appear unshared. A reviewed request may only remove the listed copies.
+    pub(crate) fn purge_many(
+        &mut self,
+        targets: &[Target],
+        mode: PurgeMode<'_>,
+    ) -> Result<Outcome<Vec<Purged>>> {
+        if targets.is_empty() {
+            return Err(Error::invalid("Select a reference first"));
+        }
         let root = self.attachment_dir()?;
+        let dry_run = match mode {
+            PurgeMode::Single { dry_run, .. } => dry_run,
+            PurgeMode::Preview => true,
+            PurgeMode::Confirmed(_) => false,
+        };
+        let delete = |path: &str| match mode {
+            PurgeMode::Single { delete_files, .. } => delete_files,
+            PurgeMode::Preview => true,
+            PurgeMode::Confirmed(copies) => copies.contains(path),
+        };
         let mut candidates = vec![];
         let mut result = self.mutate(dry_run, |db| {
-            let id = resolve(db, &target.selector)?;
-            let item = load(db, &id)?;
-            require_revision(&item, target.revision)?;
-            if item.deleted_at.is_none() {
-                return Err(Error::conflict(
-                    "not_trashed",
-                    "Only trashed references can be purged",
-                ));
-            }
-            let mut value = Purged {
-                id: id.clone(),
-                key: item.key,
-                kept: vec![],
-                removed: vec![],
-            };
-            for file in item.attachments {
-                if delete_files && removable(db, &root, &file, &id) {
-                    candidates.push(file);
-                } else {
-                    value.kept.push(file.path)
+            let mut value = Vec::new();
+            let mut touched = Vec::new();
+            let mut seen = BTreeSet::new();
+            for target in targets {
+                // A selection contains exact UUIDs. Never follow a merged record
+                // to a different reference between preview and confirmation.
+                let id = match mode {
+                    PurgeMode::Single { .. } => resolve(db, &target.selector)?,
+                    _ => target.selector.clone(),
+                };
+                if !seen.insert(id.clone()) {
+                    continue;
                 }
+                let item = load(db, &id)?;
+                require_revision(&item, target.revision)?;
+                if item.deleted_at.is_none() {
+                    return Err(Error::conflict(
+                        "not_trashed",
+                        "Only trashed references can be purged",
+                    ));
+                }
+                let mut record = Purged {
+                    id: id.clone(),
+                    title: item.title().to_string(),
+                    key: item.key,
+                    kept: vec![],
+                    removed: vec![],
+                };
+                for file in item.attachments {
+                    if delete(&file.path) && removable(db, &root, &file, &id) {
+                        candidates.push((value.len(), file));
+                    } else {
+                        record.kept.push(file.path)
+                    }
+                }
+                value.push(record);
+                touched.push(id);
             }
-            forget(db, &id)?;
-            db.execute(
-                "UPDATE items SET revision=revision+1,updated_at=?2 WHERE id IN
-               (SELECT source_id FROM item_relations WHERE target_id=?1)",
-                params![id, db::now(db)?],
-            )?;
-            db.execute(
-                "DELETE FROM items_fts WHERE rowid=(SELECT seq FROM items WHERE id=?1)",
-                [&id],
-            )?;
-            db.execute("DELETE FROM merged_items WHERE item_id=?1", [&id])?;
-            db.execute("DELETE FROM citation_keys WHERE item_id=?1", [&id])?;
-            db.execute("DELETE FROM items WHERE id=?1", [&id])?;
+            for id in &touched {
+                forget(db, id)?;
+                db.execute(
+                    "UPDATE items SET revision=revision+1,updated_at=?2 WHERE id IN
+                   (SELECT source_id FROM item_relations WHERE target_id=?1)",
+                    params![id, db::now(db)?],
+                )?;
+                db.execute(
+                    "DELETE FROM items_fts WHERE rowid=(SELECT seq FROM items WHERE id=?1)",
+                    [id],
+                )?;
+                db.execute("DELETE FROM merged_items WHERE item_id=?1", [id])?;
+                db.execute("DELETE FROM citation_keys WHERE item_id=?1", [id])?;
+                db.execute("DELETE FROM items WHERE id=?1", [id])?;
+            }
             Ok(Change {
                 value,
-                touched: vec![id],
+                touched,
                 warnings: vec![],
             })
         })?;
@@ -470,15 +531,15 @@ impl Library {
         if !candidates.is_empty() {
             let lock =
                 (!dry_run).then(|| LibraryLock::acquire(&self.paths, self.config.lock_timeout()));
-            for file in candidates {
+            for (index, file) in candidates {
                 if dry_run
                     || (matches!(lock, Some(Ok(_)))
                         && removable(&self.connection, &root, &file, "")
                         && std::fs::remove_file(root.join(&file.path)).is_ok())
                 {
-                    result.value.removed.push(file.path);
+                    result.value[index].removed.push(file.path);
                 } else {
-                    result.value.kept.push(file.path);
+                    result.value[index].kept.push(file.path);
                     result.export_error.get_or_insert_with(|| {
                         Error::new(
                             crate::error::Kind::Partial,

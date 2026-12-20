@@ -1001,6 +1001,88 @@ fn trash_confirmation_and_undo_follow_the_selection() {
 }
 
 #[test]
+fn purge_only_in_trash_requires_confirmation_and_keeps_files_by_default() {
+    let mut s = Session::new(&[ONE, TWO]);
+    let source = s.path("original.pdf");
+    fs::write(&source, "local PDF").unwrap();
+    s.other()
+        .attach("one", &source, &Default::default())
+        .unwrap();
+    let copy = s.path("Library").join(&s.item("one").attachments[0].path);
+    s.keys("D");
+    s.shows("only in Trash");
+    assert!(s.item("one").deleted_at.is_none());
+    s.keys("dy");
+    s.finish_jobs();
+    s.keys("TD");
+    s.finish_jobs();
+    s.shows("Permanently delete 1 reference?");
+    s.shows("This cannot be undone");
+    s.shows("one Alpha");
+    s.shows("Keep file");
+    s.keys("f");
+    s.shows("Delete copy");
+    s.press(KeyCode::Esc);
+    assert!(s.item("one").deleted_at.is_some() && copy.exists());
+    s.keys("D");
+    s.finish_jobs();
+    s.shows("Keep files on disk");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    s.shows("Trash is empty");
+    assert!(s.other().show("one").is_err());
+    assert!(copy.exists() && source.exists());
+    assert!(s.item("two").deleted_at.is_none());
+}
+
+#[test]
+fn purge_selection_deletes_only_reviewed_unchanged_copies() {
+    let mut s = Session::new(&[ONE, TWO]);
+    let mut copies = Vec::new();
+    for (name, key) in [("first", "one"), ("second", "one"), ("third", "two")] {
+        let source = s.path(&format!("{name}.pdf"));
+        fs::write(&source, name).unwrap();
+        let attached = s.other().attach(key, &source, &Default::default()).unwrap();
+        copies.push(s.path("Library").join(attached.value.attachment.path));
+    }
+    fs::write(&copies[1], "annotated").unwrap();
+    s.keys("vjdy");
+    s.finish_jobs();
+    s.keys("TvjD");
+    s.finish_jobs();
+    s.shows("Permanently delete 2 references?");
+    s.keys("f");
+    s.shows("Delete 2 copies from disk");
+    s.shows("Keep file");
+    // A previously protected copy becomes eligible and another becomes ineligible.
+    fs::write(&copies[1], "second").unwrap();
+    fs::write(&copies[2], "new notes").unwrap();
+    s.keys("y");
+    s.finish_jobs();
+    assert!(s.app.ids.is_empty());
+    assert_eq!(s.app.selection_count(), 0);
+    assert!(!copies[0].exists());
+    assert!(copies[1].exists() && copies[2].exists());
+    assert!(s.other().show("one").is_err() && s.other().show("two").is_err());
+}
+
+#[test]
+fn purge_rejects_the_whole_selection_if_one_reference_was_restored() {
+    let mut s = Session::new(&[ONE, TWO]);
+    s.keys("vjdy");
+    s.finish_jobs();
+    s.keys("TvjD");
+    s.finish_jobs();
+    let target = crate::library::recovery::Target::new("two", None);
+    s.other().trash_many(&[target], false, false).unwrap();
+    s.keys("y");
+    s.finish_jobs();
+    s.shows("revision");
+    assert!(s.item("one").deleted_at.is_some());
+    assert!(s.item("two").deleted_at.is_none());
+}
+
+#[test]
 fn confirmation_rejects_concurrent_changes_to_a_selected_row() {
     let mut s = Session::new(&[ONE, TWO]);
     s.keys("vjd");
@@ -1181,7 +1263,7 @@ fn guide_distinguishes_keys_actions_and_separators_across_modes() {
     s.press(KeyCode::Esc);
     s.shows(" INSERT  y Discard · s Save · Esc Keep editing");
     s.keys("yT");
-    s.shows(" TRASH  d Restore · T Library · u Undo · ? Help");
+    s.shows(" TRASH  d Restore · D Purge · T Library · u Undo · ? Help");
 }
 
 #[test]
