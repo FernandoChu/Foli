@@ -779,7 +779,8 @@ mod tests {
             .unwrap();
         assert_eq!(lib.downloads().unwrap()[0].state, "skipped");
         assert_eq!(fs::read_to_string(path).unwrap(), "annotations");
-        assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+        // Two attachments, the unrelated file and the bibliography.
+        assert_eq!(fs::read_dir(root).unwrap().count(), 4);
     }
 
     #[test]
@@ -798,9 +799,10 @@ mod tests {
         lib.resume_downloads().unwrap();
         assert!(lib.show("x").unwrap().attachments.is_empty());
         assert!(!lib.has_download_work().unwrap());
+        // Only the bibliography.
         assert_eq!(
             fs::read_dir(lib.attachment_dir().unwrap()).unwrap().count(),
-            0
+            1
         );
     }
 
@@ -838,9 +840,10 @@ mod tests {
             .unwrap();
         assert_eq!(resumed.show("x").unwrap().attachments.len(), 1);
         assert_eq!(lib.run_download(&job.item_id).unwrap().state, "saved");
+        // The attachment, the unrelated file and the bibliography.
         assert_eq!(
             fs::read_dir(lib.attachment_dir().unwrap()).unwrap().count(),
-            2
+            3
         );
     }
 }

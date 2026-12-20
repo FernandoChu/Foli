@@ -183,6 +183,26 @@ fn the_global_bibliography_follows_every_change() {
 }
 
 #[test]
+fn only_the_default_export_folder_is_created() {
+    let sandbox = Sandbox::new();
+    let folder = sandbox.home().join("Library");
+    assert!(!folder.exists());
+    // The default export does not depend on where attachments go.
+    sandbox.configure("[attachments]\ndirectory = '~/Papers'");
+    sandbox.add(r#"{"type":"book","title":"One","key":"one"}"#);
+    assert!(folder.join("references.bib").is_file());
+
+    sandbox.configure(
+        "[[exports]]\nscope = 'all'\nformat = 'biblatex'\npath = '~/thesis/references.bib'",
+    );
+    let input = r#"{"type":"book","title":"Two","key":"two"}"#;
+    sandbox
+        .run_with(&["add", "--stdin", "--json"], input)
+        .expect_error(5, "automatic_export_failed");
+    assert!(!sandbox.home().join("thesis").exists());
+}
+
+#[test]
 fn a_failed_write_keeps_the_change_and_the_last_complete_file() {
     let sandbox = Sandbox::new();
     sandbox.add(r#"{"type":"book","title":"One","key":"one"}"#);
@@ -202,7 +222,7 @@ fn a_failed_write_keeps_the_change_and_the_last_complete_file() {
         "automatic_export"
     );
     assert_eq!(
-        std::fs::read_to_string(offline.join("Library.bib")).unwrap(),
+        std::fs::read_to_string(offline.join("Library/references.bib")).unwrap(),
         before
     );
     assert_eq!(sandbox.search(&[]).len(), 2);
@@ -218,6 +238,7 @@ fn a_failed_write_keeps_the_change_and_the_last_complete_file() {
 #[test]
 fn a_bibliography_from_elsewhere_is_not_replaced() {
     let sandbox = Sandbox::new();
+    std::fs::create_dir(sandbox.home().join("Library")).unwrap();
     std::fs::write(sandbox.bibliography(), "@book{mine, title={Mine}}\n").unwrap();
     let response = sandbox
         .run_with(

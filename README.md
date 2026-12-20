@@ -451,7 +451,7 @@ profiles support BibTeX and BibLaTeX. Use a unique path per profile and choose e
 [[exports]]
 scope = "all"
 format = "biblatex"
-path = "~/Library.bib"
+path = "~/Library/references.bib"
 
 [[exports]]
 collection = "Thesis"
@@ -541,9 +541,10 @@ external paths or commands.
 
 ## Behavior worth knowing
 
-- **Global bibliography.** Each change rewrites `~/Library.bib`. Foli refuses to replace a file there
-  that it did not generate. The change is still saved and the exit code is 5. Move the file, configure
-  another path, or run `foli export --auto --force` to replace it.
+- **Global bibliography.** Each change rewrites `~/Library/references.bib`. Foli refuses to replace a
+  file there that it did not generate. The change is still saved and the exit code is 5. Move the
+  file, configure another path, or run `foli export --auto --force` to replace it. Earlier versions
+  wrote `~/Library.bib`. Foli no longer updates that file, so point your documents to the new path.
 - **Citation keys.** Keys never change on their own. Renaming or merging keeps old keys as aliases,
   which BibLaTeX documents can still cite. Classic BibTeX has no aliases, so Foli warns instead.
 - **Math and capitalization.** Fields hold plain Unicode, so `$` and `{` are escaped on export. Use a
@@ -577,7 +578,7 @@ formula = "auth.lower + shorttitle(3,3) + year"
 [[exports]]
 scope = "all"
 format = "biblatex"        # or "bibtex"
-path = "~/Library.bib"
+path = "~/Library/references.bib"
 automatic = true
 
 [attachments]

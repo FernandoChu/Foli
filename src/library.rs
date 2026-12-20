@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::bib::{self, Rendered};
 use crate::citekey::{self, Formula};
-use crate::config::{Config, Format, Paths};
+use crate::config::{Config, DEFAULT_EXPORT, Format, Paths};
 use crate::db::{self, LibraryLock};
 use crate::error::{Error, Kind, Result, Warning};
 use crate::fsutil::{self, MANAGED_HEADER};
@@ -498,6 +498,13 @@ fn write_export(
     target: &Target,
     replace_unmanaged: bool,
 ) -> Result<Vec<Warning>> {
+    // The default folder may not exist yet. Any other missing folder could be a mistake or an
+    // unmounted disk, so it stays an error. So does a failure here, which the next step reports.
+    if target.path == paths.expand(DEFAULT_EXPORT)?
+        && let Some(folder) = target.path.parent()
+    {
+        let _ = std::fs::create_dir(folder);
+    }
     let destination = fsutil::export_path(paths, &target.path)?;
     // A staged file is created only after recording a fresh, unpredictable
     // name. Never scan or clean up other programs' temporary files.
@@ -1215,7 +1222,7 @@ mod tests {
         let added = library
             .add(&patch(r#"{"type":"book","title":"One"}"#), false)
             .unwrap();
-        let bibliography = dir.path().join("Library.bib");
+        let bibliography = dir.path().join("Library/references.bib");
         std::fs::remove_file(&bibliography).unwrap();
 
         // State after a commit whose process died before exporting.

@@ -1059,7 +1059,7 @@ mod tests {
         assert!(config.join("keybindings.toml").is_file());
         let original = fs::read_to_string(config.join("original-config/config.toml")).unwrap();
         assert!(original.contains("/opt/viewer"));
-        assert!(!target.join("Library.bib").exists());
+        assert!(!target.join("Library/references.bib").exists());
     }
 
     #[test]

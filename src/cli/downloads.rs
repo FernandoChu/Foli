@@ -146,6 +146,6 @@ mod tests {
         assert_eq!(response.data["download"]["state"], "failed");
         assert_eq!(response.data["key"], item.key);
         assert_eq!(response.data["id"], library.show("x").unwrap().id);
-        assert!(home.path().join("Library.bib").exists());
+        assert!(home.path().join("Library/references.bib").exists());
     }
 }

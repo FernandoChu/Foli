@@ -8,7 +8,7 @@ All six milestones are implemented. See the [user guide](README.md) for terminal
 
 ## First usable release
 
-Run `foli` to browse the library interactively, or use a subcommand such as `foli search "category theory" --json` from a script. Either interface can add a reference, attach a file and retrieve the citation key. Foli updates `~/Library.bib` after changes from either interface. Accepted identifier imports with a DOI or arXiv ID also queue PDF retrieval by default.
+Run `foli` to browse the library interactively, or use a subcommand such as `foli search "category theory" --json` from a script. Either interface can add a reference, attach a file and retrieve the citation key. Foli updates `~/Library/references.bib` after changes from either interface. Accepted identifier imports with a DOI or arXiv ID also queue PDF retrieval by default.
 
 | User goal | Acceptance test |
 | --- | --- |
@@ -33,7 +33,7 @@ These defaults assume a single user, a local library and a writing workflow that
 | Storage | SQLite via rusqlite, versioned migrations and FTS5 | Transactions, constraints, structured queries and text search fit in one local database. |
 | Metadata | Relational fields inspired by CSL-JSON, plus JSON for uncommon fields | Keep commonly queried fields easy to index and preserve provider-specific detail. |
 | Attachments | Store new files directly in `~/Library` with names generated from the reference. Reuse existing files in place. | Keep readable filenames and use the preferred external viewer. |
-| Bibliography | Automatically export all active items as BibLaTeX to `~/Library.bib` | Cite new references immediately from any project that uses this file. |
+| Bibliography | Automatically export all active items as BibLaTeX to `~/Library/references.bib` | Cite new references immediately from any project that uses this file. |
 | Configuration | TOML for preferences and export profiles | Keep machine-specific paths separate from portable library data. |
 | Concurrency | Serialize writes per operation, with no daemon | A CLI command can update the library while the TUI is open. |
 
@@ -87,7 +87,7 @@ Respect the XDG environment variables. Use the following defaults when they are 
 | `~/.local/state/foli/` | Logs and saved TUI preferences |
 | `~/.cache/foli/` | Reserved for rebuildable caches |
 | `~/Library/` | Regular attachment files |
-| `~/Library.bib` | Automatically generated global bibliography |
+| `~/Library/references.bib` | Automatically generated global bibliography |
 
 ```toml
 [attachments]
@@ -181,13 +181,13 @@ If the underlying Unicode field changes, compare it to the saved snapshot. Flag 
 
 Implement separate BibTeX and BibLaTeX field mappings. Test names with particles, corporate authors, Unicode, protected capitalization, math, TeX special characters, incomplete dates and fields that a target format cannot represent. Report any lost fields. Keep local paths and private notes out of exports by default.
 
-Foli generates `~/Library.bib` directly from its database. The default profile includes every active item. Create the file on the first save, then update it after relevant edits, merges, deletions and restores. Group rapid changes into a single export. Sort by primary citation key, write a temporary file beside the destination and replace it atomically after success. On failure, show the error and keep the export pending. Manual exports can target a selection or the whole library.
+Foli generates `~/Library/references.bib` directly from its database. The default profile includes every active item. Create the file on the first save, then update it after relevant edits, merges, deletions and restores. Group rapid changes into a single export. Sort by primary citation key, write a temporary file beside the destination and replace it atomically after success. On failure, show the error and keep the export pending. Manual exports can target a selection or the whole library.
 
 ```toml
 [[exports]]
 scope = "all"
 format = "biblatex"
-path = "~/Library.bib"
+path = "~/Library/references.bib"
 automatic = true
 ```
 

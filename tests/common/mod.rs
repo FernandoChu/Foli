@@ -66,11 +66,21 @@ impl Sandbox {
     }
 
     pub fn bibliography(&self) -> PathBuf {
-        self.home().join("Library.bib")
+        self.home().join("Library/references.bib")
     }
 
     pub fn read_bibliography(&self) -> String {
         std::fs::read_to_string(self.bibliography()).unwrap()
+    }
+
+    /// Names in the attachment folder, which also holds the bibliography.
+    pub fn library_files(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.home().join("Library"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
     }
 
     pub fn configure(&self, toml: &str) {

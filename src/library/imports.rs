@@ -490,7 +490,7 @@ mod tests {
         );
         let preview = lib.import(&drafts, true).unwrap();
         assert!(lib.downloads().unwrap().is_empty());
-        assert!(!lib.paths.home.join("Library.bib").exists());
+        assert!(!lib.paths.home.join("Library/references.bib").exists());
         let result = lib.import(&drafts, false).unwrap();
         assert_eq!(lib.downloads().unwrap().len(), 2);
         assert_eq!(result.value.len(), 5);

@@ -1,7 +1,7 @@
 mod common;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use common::{Sandbox, text};
@@ -24,15 +24,6 @@ fn source(sandbox: &Sandbox, name: &str, contents: &str) -> String {
     path.to_str().unwrap().to_string()
 }
 
-fn files(dir: &Path) -> Vec<String> {
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    names
-}
-
 fn list(sandbox: &Sandbox) -> Vec<Value> {
     let data = sandbox.ok(&["attachment", "list", "displayed"], "");
     data["attachments"].as_array().unwrap().clone()
@@ -49,7 +40,7 @@ fn outside_files_are_copied_and_collisions_get_numbers() {
     assert_eq!(planned["attachment"]["id"], json!(null));
     assert_eq!(planned["attachments"][0]["id"], json!(null));
     assert_eq!(planned["attachment"]["path"], format!("{NAME}.pdf"));
-    assert!(!library(&sandbox).exists());
+    assert_eq!(sandbox.library_files(), ["references.bib"]);
 
     let first = sandbox.ok(&["attach", "displayed", &paper], "");
     assert_eq!(first["created"], true);
@@ -81,11 +72,12 @@ fn outside_files_are_copied_and_collisions_get_numbers() {
         "",
     );
     assert_eq!(
-        files(&library(&sandbox)),
+        sandbox.library_files(),
         [
             format!("{NAME} (2).pdf"),
             format!("{NAME} - Supplement.epub"),
             format!("{NAME}.pdf"),
+            "references.bib".into(),
         ]
     );
     let primary: Vec<Value> = list(&sandbox)
@@ -110,7 +102,7 @@ fn files_in_the_directory_are_linked_in_place() {
     let linked = sandbox.ok(&["attach", "displayed", path.to_str().unwrap()], "");
     assert_eq!(linked["attachment"]["origin"], "linked");
     assert_eq!(linked["attachment"]["path"], "old papers/my own name.pdf");
-    assert_eq!(files(&library(&sandbox)), ["old papers"]);
+    assert_eq!(sandbox.library_files(), ["old papers", "references.bib"]);
 
     sandbox
         .run(&["attachment", "rename", "displayed", "1", "--json"])
@@ -124,12 +116,14 @@ fn files_in_the_directory_are_linked_in_place() {
 fn an_identical_file_with_the_right_name_is_reused() {
     let sandbox = Sandbox::new();
     sandbox.add(DISPLAYED);
-    fs::create_dir(library(&sandbox)).unwrap();
     fs::write(library(&sandbox).join(format!("{NAME}.pdf")), "one").unwrap();
     let paper = source(&sandbox, "paper.pdf", "one");
     let reused = sandbox.ok(&["attach", "displayed", &paper], "");
     assert_eq!(reused["attachment"]["origin"], "linked");
-    assert_eq!(files(&library(&sandbox)), [format!("{NAME}.pdf")]);
+    assert_eq!(
+        sandbox.library_files(),
+        [format!("{NAME}.pdf"), "references.bib".into()]
+    );
 }
 
 #[test]
@@ -186,9 +180,12 @@ fn copies_can_be_renamed_after_an_edit() {
     let rename = ["attachment", "rename", "displayed", "1"];
     let preview = sandbox.ok(&[&rename[..], &["--dry-run"]].concat(), "");
     assert_eq!(preview["attachment"]["path"], new);
-    assert_eq!(files(&library(&sandbox)), [format!("{NAME}.pdf")]);
+    assert_eq!(
+        sandbox.library_files(),
+        [format!("{NAME}.pdf"), "references.bib".into()]
+    );
     sandbox.ok(&rename, "");
-    assert_eq!(files(&library(&sandbox)), [new]);
+    assert_eq!(sandbox.library_files(), [new, "references.bib"]);
     assert_eq!(sandbox.ok(&rename, "")["changed"], false);
 }
 
@@ -285,7 +282,7 @@ fn bad_requests_leave_no_files_behind() {
     sandbox
         .run(&["attachment", "set", "displayed", "1", "--primary", "--json"])
         .expect_error(3, "attachment_not_found");
-    assert!(!library(&sandbox).exists());
+    assert_eq!(sandbox.library_files(), ["references.bib"]);
 
     // A busy library fails without leaving a partial copy.
     sandbox.configure("lock_timeout_ms = 50\n");
@@ -295,5 +292,5 @@ fn bad_requests_leave_no_files_behind() {
         .run(&["attach", "displayed", &paper, "--json"])
         .expect_error(4, "library_busy");
     drop(lock);
-    assert!(!library(&sandbox).exists() || files(&library(&sandbox)).is_empty());
+    assert_eq!(sandbox.library_files(), ["references.bib"]);
 }

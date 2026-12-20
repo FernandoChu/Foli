@@ -81,7 +81,7 @@ fn saved_searches_re_evaluate_and_preserve_filters_and_order_without_pagination(
 #[test]
 fn collection_profiles_track_membership_and_protect_empty_views() {
     let s = Sandbox::new();
-    s.configure("[[exports]]\nscope='all'\nformat='biblatex'\npath='~/Library.bib'\n[[exports]]\ncollection='Thesis'\nformat='bibtex'\npath='~/main.bib'");
+    s.configure("[[exports]]\nscope='all'\nformat='biblatex'\npath='~/Library/references.bib'\n[[exports]]\ncollection='Thesis'\nformat='bibtex'\npath='~/main.bib'");
     s.add(A);
     s.add(B);
     let output = || fs::read_to_string(s.home().join("main.bib")).unwrap();

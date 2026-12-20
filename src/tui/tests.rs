@@ -175,7 +175,7 @@ fn the_everyday_workflow() {
     session.control('s');
     session.finish_jobs();
     session.shows("Added ahrensDisplayedCategories2019");
-    let bibliography = fs::read_to_string(session.path("Library.bib")).unwrap();
+    let bibliography = fs::read_to_string(session.path("Library/references.bib")).unwrap();
     assert!(bibliography.contains("@article{ahrensDisplayedCategories2019,"));
 
     // Attach a file with spaces in its path, completing the name.
@@ -553,7 +553,7 @@ fn edits_keep_changes_made_by_another_process() {
     let item = session.item("one");
     assert_eq!(item.title(), "Alpha!");
     assert_eq!(item.text(TextField::Volume), Some("7"));
-    let bibliography = fs::read_to_string(session.path("Library.bib")).unwrap();
+    let bibliography = fs::read_to_string(session.path("Library/references.bib")).unwrap();
     assert!(bibliography.contains("Alpha!"));
 }
 
@@ -626,7 +626,6 @@ fn pasting_never_triggers_commands() {
 #[test]
 fn files_can_be_relinked_and_detached() {
     let mut session = Session::new(&[ONE]);
-    fs::create_dir(session.path("Library")).unwrap();
     fs::write(session.path("Library/a.pdf"), "a").unwrap();
     session.keys("F~/Library/a.pdf");
     session.shows("links it in place");
@@ -814,7 +813,6 @@ fn the_files_list_shows_whole_names_at_any_width() {
         format!("{long} - Zotero snapshot.html"),
         solid,
     ];
-    fs::create_dir(s.path("Library")).unwrap();
     for name in &names {
         let path = s.path("Library").join(name);
         fs::write(&path, name).unwrap();
@@ -890,7 +888,6 @@ fn control_characters_never_reach_the_screen() {
     let mut session = Session::new(&[
         r#"{"type":"book","title":"T","key":"one","extra":{"note":"a\u001b]52;c;eA==\u0007b"}}"#,
     ]);
-    fs::create_dir(session.path("Library")).unwrap();
     let name = "Library/x\u{1b}[31m\u{202e}.pdf";
     fs::write(session.path(name), "a").unwrap();
     let path = session.path(name);
@@ -1126,7 +1123,7 @@ fn purge_from_the_library_skips_the_trash_after_confirmation() {
     assert!(s.other().show("one").is_err());
     assert!(copy.exists() && source.exists());
     assert!(s.item("two").deleted_at.is_none());
-    let bibliography = fs::read_to_string(s.path("Library.bib")).unwrap();
+    let bibliography = fs::read_to_string(s.path("Library/references.bib")).unwrap();
     assert!(!bibliography.contains("{one,") && bibliography.contains("{two,"));
     s.keys("T");
     s.shows("Trash is empty");
@@ -1201,7 +1198,7 @@ fn confirmation_rejects_concurrent_changes_to_a_selected_row() {
 #[test]
 fn startup_replays_pending_exports_and_reports_show_in_the_tui() {
     let mut s = Session::new(&[ONE]);
-    let bibliography = s.path("Library.bib");
+    let bibliography = s.path("Library/references.bib");
     let original = fs::read(&bibliography).unwrap();
     let other = s.other();
     other.connection.execute(

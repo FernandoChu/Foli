@@ -294,7 +294,7 @@ fn backup_cli_round_trip_is_isolated_even_with_absolute_live_paths() {
     }
     run(&["restore", "two"]);
     assert_eq!(s.read_bibliography(), old);
-    assert!(!home.join("Library.bib").exists());
+    assert!(!home.join("Library/references.bib").exists());
     assert_eq!(s.search(&["--trash"]), ["two"]);
 }
 
@@ -302,10 +302,12 @@ fn backup_cli_round_trip_is_isolated_even_with_absolute_live_paths() {
 fn recovery_only_cleans_the_registered_export_stage() {
     let s = pair();
     let id = uuid::Uuid::new_v4();
-    let staged = s.home().join(format!(".foli-export-{id}.part"));
-    let unrelated = s
-        .home()
-        .join(format!(".foli-export-{}.part", uuid::Uuid::new_v4()));
+    let beside = |id| {
+        s.bibliography()
+            .with_file_name(format!(".foli-export-{id}.part"))
+    };
+    let staged = beside(id);
+    let unrelated = beside(uuid::Uuid::new_v4());
     fs::write(
         &staged,
         format!("{}\n\nunfinished", foli::fsutil::MANAGED_HEADER),

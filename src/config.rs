@@ -108,6 +108,9 @@ fn user_download_dir(text: &str, home: &Path) -> Option<PathBuf> {
     })
 }
 
+/// Where the whole library is exported unless the configuration lists other exports.
+pub const DEFAULT_EXPORT: &str = "~/Library/references.bib";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
@@ -232,7 +235,7 @@ impl Default for Config {
                 scope: Some(Scope::All),
                 collection: None,
                 format: Format::Biblatex,
-                path: "~/Library.bib".into(),
+                path: DEFAULT_EXPORT.into(),
                 automatic: true,
             }],
             attachments: Attachments::default(),
@@ -414,10 +417,10 @@ mod tests {
         assert_eq!(paths.config_dir, Path::new("/cfg/foli"));
         assert_eq!(paths.data_dir, Path::new("/home/ada/.local/share/foli"));
         assert_eq!(
-            paths.expand("~/Library.bib").unwrap(),
-            Path::new("/home/ada/Library.bib")
+            paths.expand(DEFAULT_EXPORT).unwrap(),
+            Path::new("/home/ada/Library/references.bib")
         );
-        assert!(paths.expand("Library.bib").is_err());
+        assert!(paths.expand("references.bib").is_err());
         assert!(Paths::resolve(|_| None).is_err());
     }
 

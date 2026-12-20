@@ -21,7 +21,7 @@ fn opt_out_manual_import_and_dry_runs_leave_no_jobs() {
     let preview = s.ok(&["download", "paper", "--dry-run"], "");
     assert_eq!(preview["state"], "queued");
     assert_eq!(s.ok(&["downloads"], "")["downloads"], serde_json::json!([]));
-    assert!(!s.home().join("Library").exists());
+    assert_eq!(s.library_files(), ["references.bib"]);
     assert!(!s.data().join("downloads.lock").exists());
 }
 
@@ -139,7 +139,7 @@ fn competing_workers_join_one_job_and_cancellation_survives_restart() {
         let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(data["data"]["state"], "cancelled");
     }
-    assert!(!s.home().join("Library").exists());
+    assert_eq!(s.library_files(), ["references.bib"]);
 }
 
 #[test]
