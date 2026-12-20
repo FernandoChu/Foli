@@ -651,11 +651,9 @@ fn hint_line(frame: &mut Frame, area: Rect, app: &App) {
                         (Action::Add, "Add"),
                         (Action::Import, "Import"),
                         (Action::Edit, "Edit"),
-                        (Action::Attach, "Attach"),
                         (Action::Open, "Open"),
                         (Action::CopyKey, "Copy"),
                         (Action::Search, "Search"),
-                        (Action::Export, "Export"),
                     ],
                 )
             };
