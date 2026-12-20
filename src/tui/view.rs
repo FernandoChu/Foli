@@ -17,7 +17,7 @@ use super::input::{Input, columns, fit, pad, split_columns};
 use super::keys::Action;
 use crate::attachments::{FileStatus, authors};
 use crate::config::Format;
-use crate::model::{Item, TextField};
+use crate::model::{Item, Role, TextField};
 
 const ACCENT: Style = Style::new().fg(Color::Cyan);
 const KEY: Style = ACCENT.add_modifier(Modifier::BOLD);
@@ -449,14 +449,15 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
         .take(2)
         .map(|text| styled(text, BOLD))
         .collect();
-    let people: Vec<String> = item
-        .contributors
-        .iter()
-        .map(|person| person.display())
-        .collect();
+    let people = |role: Role| {
+        let people = item.contributors.iter().filter(|p| p.role == role);
+        people.map(|p| p.display()).collect::<Vec<_>>().join("; ")
+    };
     let org = &item.organization;
     let mut facts = vec![
-        ("Names", people.join("; ")),
+        ("Authors", people(Role::Author)),
+        ("Editors", people(Role::Editor)),
+        ("Translators", people(Role::Translator)),
         ("Tags", org.tags.join(", ")),
         ("Collections", org.collections.join(", ")),
         (

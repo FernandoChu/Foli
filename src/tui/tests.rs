@@ -350,6 +350,25 @@ fn details_show_date_venue_and_publisher_on_separate_lines() {
 }
 
 #[test]
+fn details_separate_people_by_role() {
+    let mut s = Session::new(&[
+        r#"{"type":"book","title":"Alpha","key":"one","contributors":[
+            {"role":"editor","given":"Orna","family":"Kupferman"},
+            {"given":"Max","family":"New"},
+            {"role":"translator","given":"Tom","family":"Lee"},
+            {"given":"Dan","family":"Licata"}]}"#,
+        TWO,
+    ]);
+    s.shows("Authors       Max New; Dan Licata ");
+    s.shows("Editors       Orna Kupferman ");
+    s.shows("Translators   Tom Lee ");
+    s.keys("j");
+    s.shows("Authors       Kurt Gödel ");
+    let screen = s.screen();
+    assert!(!screen.contains("Editors") && !screen.contains("Translators"));
+}
+
+#[test]
 fn details_beside_the_list_wrap_long_values() {
     let people: Vec<String> = (1..=8)
         .map(|n| format!(r#"{{"family":"Family{n}","given":"Given"}}"#))
