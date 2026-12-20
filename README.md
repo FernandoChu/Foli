@@ -72,7 +72,7 @@ means more shortcuts are available. Press `?` in the library for the full list.
 | `a` / `e` | Add manually / edit a reference |
 | `i` | Paste identifiers or bibliography entries for review |
 | `R` / `r` | Fetch new metadata / reload the local library and key formula |
-| `f` / `F` | Attach a file / list, open and manage files |
+| `f` / `F` | List, open and manage files / attach a file |
 | `Enter` | Open the primary file |
 | `y` / `Y` | Copy the citation key / choose what to copy |
 | `x` | Preview the bibliography entry, then copy it or write it to a file |
@@ -86,7 +86,7 @@ means more shortcuts are available. Press `?` in the library for the full list.
 | `?` / `q` | Help / quit |
 
 To add your first reference, press `a`, type a title, move with `Tab`, and save with `Ctrl-S`. The citation key
-is previewed as you type. Press `f`, enter a path (`Tab` completes it), check the proposed
+is previewed as you type. Press `F`, enter a path (`Tab` completes it), check the proposed
 destination and press `Enter`. `Enter` opens the file and `y` copies the key.
 
 The library lists each reference's title, authors, year, file type and citation key.
@@ -124,7 +124,7 @@ into the empty title of a new reference also opens this screen.
   start unchecked. Select them explicitly to keep a separate reference.
 - Press `Ctrl-S` in the review screen to save the checked entries or `Esc` to cancel.
   New imports with a DOI or arXiv ID start PDF downloads in the background. Use `:downloads` to check
-  progress or `f` to attach a local file.
+  progress or `F` to attach a local file.
 
 Press `R` on a reference to compare its metadata with the provider. Foli protects fields that
 differ from the previous provider snapshot and fields with LaTeX overrides. For a manual or
@@ -307,7 +307,7 @@ invalidates its index entry. Run indexing again after changing files externally.
 
 Use `:doi /path/to/paper.pdf` or drop an absolute PDF path into the terminal and press
 `Enter`. Foli looks for DOI candidates on the first two pages locally. Remove unrelated IDs
-before pressing `Enter` to look them up. The PDF stays in place. Attach it with `f` if needed.
+before pressing `Enter` to look them up. The PDF stays in place. Attach it with `F` if needed.
 
 ## PDF downloads
 
@@ -325,7 +325,7 @@ An empty list disables all providers. Restart the TUI after changing these setti
 | See progress, sources and failure reasons | `:downloads` | `foli downloads --json` |
 | Download or retry a paper | `:download` | `foli download ITEM --json` |
 | Cancel a queued or active job | `:cancel` | `foli download ITEM --cancel` |
-| See the saved file and its source | `F` | `foli show ITEM --json` |
+| See the saved file and its source | `f` | `foli show ITEM --json` |
 
 The TUI acts on the current reference. In the CLI, use a citation key or UUID for `ITEM`.
 The CLI waits for requested files. You can inspect or cancel them from a second terminal.

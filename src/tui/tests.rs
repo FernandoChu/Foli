@@ -175,7 +175,7 @@ fn the_everyday_workflow() {
 
     // Attach a file with spaces in its path, completing the name.
     fs::write(session.path("my paper.pdf"), "pdf").unwrap();
-    session.keys("f~/my");
+    session.keys("F~/my");
     session.press(KeyCode::Tab);
     session.shows("Copies the file to:");
     session.press(KeyCode::Enter);
@@ -588,18 +588,18 @@ fn files_can_be_relinked_and_detached() {
     let mut session = Session::new(&[ONE]);
     fs::create_dir(session.path("Library")).unwrap();
     fs::write(session.path("Library/a.pdf"), "a").unwrap();
-    session.keys("f~/Library/a.pdf");
+    session.keys("F~/Library/a.pdf");
     session.shows("links it in place");
     session.press(KeyCode::Enter);
     session.finish_jobs();
     fs::rename(session.path("Library/a.pdf"), session.path("Library/b.pdf")).unwrap();
-    session.keys("F");
+    session.keys("f");
     session.shows("missing: press l to relink");
     session.keys("l~/Library/b.pdf");
     session.press(KeyCode::Enter);
     session.finish_jobs();
     assert_eq!(session.item("one").attachments[0].path, "b.pdf");
-    session.keys("Fd");
+    session.keys("fd");
     session.shows("Detach this file?");
     session.keys("y");
     session.finish_jobs();
@@ -608,7 +608,7 @@ fn files_can_be_relinked_and_detached() {
 
     // A failed attach returns to the form with the path still there.
     session.press(KeyCode::Esc);
-    session.keys("f~/Library/b.pdf");
+    session.keys("F~/Library/b.pdf");
     fs::remove_file(session.path("Library/b.pdf")).unwrap();
     session.press(KeyCode::Enter);
     session.finish_jobs();
@@ -620,11 +620,11 @@ fn files_can_be_relinked_and_detached() {
 fn files_can_be_deleted_with_their_attachment() {
     let mut s = Session::new(&[ONE, TWO]);
     fs::write(s.path("a.pdf"), "a").unwrap();
-    s.keys("f~/a.pdf");
+    s.keys("F~/a.pdf");
     s.press(KeyCode::Enter);
     s.finish_jobs();
     let copy = s.path("Library").join(&s.item("one").attachments[0].path);
-    s.keys("FD");
+    s.keys("fD");
     s.shows("Delete this copy from disk for good?");
     s.keys("n");
     s.finish_jobs();
@@ -639,10 +639,10 @@ fn files_can_be_deleted_with_their_attachment() {
     let own = s.path("Library/own.pdf");
     fs::write(&own, "b").unwrap();
     s.press(KeyCode::Esc);
-    s.keys("f~/Library/own.pdf");
+    s.keys("F~/Library/own.pdf");
     s.press(KeyCode::Enter);
     s.finish_jobs();
-    s.keys("FD");
+    s.keys("fD");
     s.shows("This is your own file, not a Foli copy.");
     // Changes made while the question is open still protect the file.
     fs::write(&own, "annotated").unwrap();
@@ -657,13 +657,33 @@ fn files_can_be_deleted_with_their_attachment() {
 }
 
 #[test]
+fn files_open_with_f_and_attach_with_shift_f() {
+    let mut s = Session::new(&[ONE]);
+    s.keys("f");
+    s.shows("No files yet. Press F to attach one.");
+    for name in ["a.pdf", "b.pdf"] {
+        fs::write(s.path(name), name).unwrap();
+    }
+    s.keys("F~/a.pdf");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    s.keys("f");
+    s.shows("Files of one");
+    // The files list attaches with the same key.
+    s.keys("F~/b.pdf");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    assert_eq!(s.item("one").attachments.len(), 2);
+}
+
+#[test]
 fn enter_answers_yes_wherever_y_does() {
     let mut s = Session::new(&[ONE, TWO]);
     fs::write(s.path("a.pdf"), "a").unwrap();
-    s.keys("f~/a.pdf");
+    s.keys("F~/a.pdf");
     s.press(KeyCode::Enter);
     s.finish_jobs();
-    s.keys("Fd");
+    s.keys("fd");
     s.shows("y/Enter Yes");
     s.press(KeyCode::Enter);
     s.finish_jobs();
@@ -699,7 +719,7 @@ fn control_characters_never_reach_the_screen() {
     let options = crate::attachments::AttachOptions::default();
     session.other().attach("one", &path, &options).unwrap();
     session.app.check_external();
-    for keys in ["", "F", "qx", "qe"] {
+    for keys in ["", "f", "qx", "qe"] {
         session.keys(keys);
         session.finish_jobs();
         let screen = session.screen();
@@ -714,11 +734,11 @@ fn control_characters_never_reach_the_screen() {
 fn every_screen_survives_small_and_resized_terminals() {
     let mut session = Session::new(&[ONE, TWO]);
     fs::write(session.path("a.pdf"), "a").unwrap();
-    session.keys("f~/a.pdf");
+    session.keys("F~/a.pdf");
     session.press(KeyCode::Enter);
     session.finish_jobs();
     for keys in [
-        "", "?", "qe", "", "f", "", "F", "qY", "", "x", "w", "", "q/a", "", ":so",
+        "", "?", "qe", "", "F", "", "f", "qY", "", "x", "w", "", "q/a", "", ":so",
     ] {
         session.keys(keys);
         session.finish_jobs();
@@ -1028,7 +1048,7 @@ fn guide_distinguishes_keys_actions_and_separators_across_modes() {
 #[test]
 fn guide_only_truncates_between_complete_shortcuts() {
     let mut s = Session::new(&[ONE]);
-    let full = " NORMAL  ? Help · q Quit · a Add · i Import · e Edit · Enter Open · y Copy · / Search";
+    let full = " NORMAL  ? Help · q Quit · a Add · i Import · e Edit · f Files · Enter Open · y Copy · / Search";
     let width = full.chars().count() as u16;
     for columns in 40..=width {
         s.terminal = Terminal::new(TestBackend::new(columns, 10)).unwrap();

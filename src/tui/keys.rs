@@ -53,8 +53,8 @@ actions! {
     ToggleTrash "toggle_trash" ["T"] "Switch between library and trash";
     Undo "undo" ["u"] "Preview the last reversible action";
     Edit "edit" ["e"] "Edit the reference";
-    Attach "attach" ["f"] "Attach a file";
-    Files "files" ["F"] "List, open and manage files";
+    Attach "attach" ["F"] "Attach a file";
+    Files "files" ["f"] "List, open and manage files";
     Open "open" ["enter"] "Open the primary file";
     CopyKey "copy_key" ["y"] "Copy the citation key";
     CopyMenu "copy_menu" ["Y"] "Copy a citation, entry, DOI, URL or path";

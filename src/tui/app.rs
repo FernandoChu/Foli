@@ -1497,7 +1497,7 @@ impl App {
                 Err(error) => self.error(error.message),
             },
             KeyCode::Char('p') => self.change_file(&files.item, &file.id, FileChange::Primary),
-            KeyCode::Char('a' | 'f') => {
+            KeyCode::Char('a' | 'F') => {
                 self.mode = Mode::Attach(Box::new(self.attach_form(&files.item, None, "")));
                 return;
             }

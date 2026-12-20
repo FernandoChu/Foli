@@ -143,7 +143,7 @@ providers = ["first_party", "scihub"]
 1. **First party.** For a DOI, check the publisher's full-text links from the record or the DOI landing page. For an arXiv ID, request the PDF from arXiv, respecting any specified version. Try one source at a time and stop at the first valid PDF.
 2. **Sci-Hub.** If the official source has no usable PDF, requires sign-in, returns invalid content or fails after bounded retries, try Sci-Hub using the paper's DOI. Use a DOI from the imported metadata when available. If there is no DOI, report that the fallback was skipped. Send only the identifier to the fallback, keeping publisher credentials, cookies and local metadata private. Users can remove `"scihub"` from the list to disable this step.
 3. **Save the file.** Stream each candidate to a temporary file with size and time limits. Check that it parses as a PDF and compare available document identifiers with the requested publication. Flag mismatches for review. Discard HTML, incomplete files and failed transfers. Recheck for existing attachments and compare checksums before saving. Apply the same naming and collision rules as manual attachments in `~/Library`. Never overwrite a local copy. Make the paper primary unless the user already chose another attachment.
-4. **Report the result.** Show the successful source or a reason for each failed attempt. Keep the reference and citation key even if no PDF is available. Let the user retry from the item or attach a local file with `f`. Cancellation and local write errors stop the job without contacting another provider.
+4. **Report the result.** Show the successful source or a reason for each failed attempt. Keep the reference and citation key even if no PDF is available. Let the user retry from the item or attach a local file with `F`. Cancellation and local write errors stop the job without contacting another provider.
 
 ### 2. Citation keys and export
 
@@ -195,7 +195,7 @@ Users can add profiles with `collection = "Thesis"` in place of `scope = "all"` 
 
 ### 3. Attachments and recovery
 
-When the user presses `f`, accept a file path and show the proposed destination before saving. Pressing `Enter` opens the primary attachment in the system's default application. Allow a configured viewer per file type and a picker for secondary files.
+When the user presses `F`, accept a file path and show the proposed destination before saving. Pressing `Enter` opens the primary attachment in the system's default application. Allow a configured viewer per file type and a picker for secondary files.
 
 - **New files from outside the attachment folder.** Copy the file directly into `~/Library` using the configured template. Leave the source untouched. Stage the copy, verify its checksum and finalize it without overwriting an existing file. Record the actual filename in SQLite.
 - **Files already in the attachment folder.** Link the selected file in place. Preserve its name, including exceptions to the template. Never rename or delete linked files automatically.
@@ -223,7 +223,7 @@ Provide Vim-style modes with a visible mode indicator. Map keys to named actions
 
 | Mode | Default controls |
 | --- | --- |
-| Normal | `j` / `k` move, `gg` / `G` jump to first or last, `a` adds, `e` edits, `f` attaches, `Enter` opens, `x` exports, `?` shows help |
+| Normal | `j` / `k` move, `gg` / `G` jump to first or last, `a` adds, `e` edits, `f` lists files, `F` attaches, `Enter` opens, `x` exports, `?` shows help |
 | Insert | Edit form fields or paste text. Review before saving. |
 | Search | `/` starts incremental search, `Enter` accepts the query |
 | Visual | `v` starts selection, `Space` toggles individual rows, copy and export apply to the selection |
