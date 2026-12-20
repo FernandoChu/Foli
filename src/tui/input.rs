@@ -293,6 +293,21 @@ fn char_width(c: char) -> usize {
     visible(c).width().unwrap_or(0)
 }
 
+/// The terminal columns that text takes when shown in full.
+pub fn columns(text: &str) -> usize {
+    printable(text).chars().map(char_width).sum()
+}
+
+/// Split text after as many characters as fit in `width` columns, but at least one.
+pub fn split_columns(text: &str, width: usize) -> (&str, &str) {
+    let mut used = 0;
+    let end = text.char_indices().find_map(|(index, c)| {
+        used += char_width(c);
+        (used > width && index > 0).then_some(index)
+    });
+    text.split_at(end.unwrap_or(text.len()))
+}
+
 /// Make text safe to show and shorten it to a number of terminal columns.
 pub fn fit(text: &str, width: usize) -> String {
     let text = printable(text);

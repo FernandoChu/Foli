@@ -677,6 +677,56 @@ fn files_open_with_f_and_attach_with_shift_f() {
 }
 
 #[test]
+fn the_files_list_shows_whole_names_at_any_width() {
+    let mut s = Session::new(&[ONE]);
+    let long = "Directed univalence in simplicial homotopy type theory - Gratzer et al. (2026)";
+    let solid = format!("{}-end.epub", "x".repeat(120));
+    let names = [
+        format!("{long}.pdf"),
+        format!("{long} - Zotero snapshot.html"),
+        solid,
+    ];
+    fs::create_dir(s.path("Library")).unwrap();
+    for name in &names {
+        let path = s.path("Library").join(name);
+        fs::write(&path, name).unwrap();
+        let options = crate::attachments::AttachOptions::default();
+        s.other().attach("one", &path, &options).unwrap();
+    }
+    s.app.check_external();
+    s.keys("f");
+    // The text inside the window, with wrapped lines joined again.
+    let shown = |s: &mut Session| -> String {
+        let screen = s.screen();
+        let rows = screen.lines().filter_map(|row| {
+            let (_, rest) = row.split_once('│')?;
+            rest.split_once('│').map(|(text, _)| text.to_string())
+        });
+        rows.collect::<String>().split_whitespace().collect()
+    };
+    let solid_name = |name: &str| name.split_whitespace().collect::<String>();
+    s.app.details = false;
+    for (width, height) in [(200, 30), (110, 30), (80, 30), (44, 30)] {
+        s.terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let text = shown(&mut s);
+        for name in &names {
+            assert!(text.contains(&solid_name(name)), "{width}: {name}\n{text}");
+        }
+    }
+    s.terminal = Terminal::new(TestBackend::new(200, 30)).unwrap();
+    s.shows(&names[1]);
+    // With little room, the list scrolls to the current file.
+    s.terminal = Terminal::new(TestBackend::new(60, 10)).unwrap();
+    for name in &names {
+        let text = shown(&mut s);
+        assert!(text.contains(&solid_name(name)), "{name}\n{text}");
+        s.keys("j");
+    }
+    s.keys("d");
+    s.shows("Detach this file?");
+}
+
+#[test]
 fn enter_answers_yes_wherever_y_does() {
     let mut s = Session::new(&[ONE, TWO]);
     fs::write(s.path("a.pdf"), "a").unwrap();

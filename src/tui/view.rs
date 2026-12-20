@@ -13,7 +13,7 @@ use super::app::{
     App, AttachForm, COPY_CHOICES, Columns, Export, Files, Mode, SaveForm, matching_commands,
 };
 use super::editor::{Editor, EditorLayout, FieldId, Prompt};
-use super::input::{Input, fit, pad};
+use super::input::{Input, columns, fit, pad, split_columns};
 use super::keys::Action;
 use crate::attachments::{FileStatus, authors};
 use crate::config::Format;
@@ -512,7 +512,7 @@ fn details(frame: &mut Frame, area: Rect, item: &Item) {
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-/// Break text at spaces where possible.
+/// Break text at spaces where possible, and inside words that need more than a line.
 fn wrap(text: &str, width: usize) -> Vec<String> {
     let width = width.max(2);
     let mut lines = Vec::new();
@@ -523,14 +523,20 @@ fn wrap(text: &str, width: usize) -> Vec<String> {
         } else {
             format!("{current} {word}")
         };
-        if fit(&joined, width).ends_with('…') && !joined.ends_with('…') {
-            if !current.is_empty() {
-                lines.push(fit(&current, width));
-            }
-            current = word.to_string();
-        } else {
+        if columns(&joined) <= width {
             current = joined;
+            continue;
         }
+        if !current.is_empty() {
+            lines.push(fit(&current, width));
+        }
+        let mut rest = word;
+        while columns(rest) > width {
+            let (line, more) = split_columns(rest, width);
+            lines.push(fit(line, width));
+            rest = more;
+        }
+        current = rest.to_string();
     }
     if !current.is_empty() {
         lines.push(fit(&current, width));
@@ -1039,23 +1045,21 @@ fn attach(frame: &mut Frame, area: Rect, form: &AttachForm) {
 }
 
 fn files(frame: &mut Frame, area: Rect, files: &Files) {
-    let count = files.item.attachments.len();
-    let height = (count as u16).saturating_mul(2).saturating_add(4).min(18);
-    let title = format!("Files of {}", files.item.key);
-    let inner = popup(frame, area, 76, height, &title);
-    let width = usize::from(inner.width);
-    let visible = usize::from(inner.height.saturating_sub(2) / 2).max(1);
-    let first = (files.cursor + 1).saturating_sub(visible);
-    let rows = files.item.attachments.iter().zip(&files.status);
-    for (row, (index, (file, status))) in rows.enumerate().skip(first).take(visible).enumerate() {
-        let row = row as u16 * 2;
+    let attachments = &files.item.attachments;
+    let number = attachments.len().to_string().len() + 1;
+    // Names tell the files apart. Widen the window for them and wrap what is still too long.
+    let longest = attachments.iter().map(|file| columns(&file.path)).max();
+    let most = area.width.saturating_sub(4).max(76);
+    let outer = u16::try_from(longest.unwrap_or(0) + number + 2).map_or(most, |w| w.clamp(76, most));
+    let width = usize::from(outer.min(area.width)).saturating_sub(2);
+
+    let mut entries: Vec<Vec<Line>> = Vec::new();
+    for (index, (file, status)) in attachments.iter().zip(&files.status).enumerate() {
         let style = if index == files.cursor {
             REVERSED
         } else {
             Style::new()
         };
-        let name = format!("{} {}", index + 1, file.path);
-        line(frame, inner, row, styled(pad(&name, width), style));
         let mut facts = vec![file.origin.as_str().to_string()];
         if file.primary {
             facts.insert(0, "primary".into());
@@ -1071,7 +1075,7 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
         if let Some(label) = &file.label {
             facts.push(format!("label {label}"));
         }
-        let style = match status {
+        let facts_style = match status {
             FileStatus::Ok => DIM,
             FileStatus::Modified => {
                 facts.push("modified since it was attached".into());
@@ -1082,12 +1086,50 @@ fn files(frame: &mut Frame, area: Rect, files: &Files) {
                 ERROR
             }
         };
-        let text = format!("  {}", facts.join(", "));
-        line(frame, inner, row + 1, styled(fit(&text, width), style));
+        let mut entry = Vec::new();
+        for (row, name) in wrap(&file.path, width - number).iter().enumerate() {
+            let start = if row == 0 {
+                (index + 1).to_string()
+            } else {
+                String::new()
+            };
+            let text = format!("{}{name}", pad(&start, number));
+            entry.push(styled(pad(&text, width), style));
+        }
+        for text in wrap(&facts.join(", "), width - number) {
+            let indent = " ".repeat(number);
+            entry.push(styled(format!("{indent}{text}"), facts_style));
+        }
+        entries.push(entry);
     }
-    if let Some((_, question)) = &files.confirm {
-        let row = inner.height.saturating_sub(1);
-        line(frame, inner, row, styled(pad(question, width), WARNING));
+
+    let question = match &files.confirm {
+        Some((_, question)) => wrap(question, width),
+        None => Vec::new(),
+    };
+    // A blank row and the question, whose place is kept free until there is one.
+    let footer = 1 + question.len().max(1);
+    let height = entries.iter().map(Vec::len).sum::<usize>() + footer + 2;
+    let title = format!("Files of {}", files.item.key);
+    let height = u16::try_from(height).unwrap_or(u16::MAX);
+    let inner = popup(frame, area, outer, height, &title);
+
+    // Start at the earliest file that still leaves room for the current one.
+    let room = usize::from(inner.height).saturating_sub(footer).max(1);
+    let mut first = files.cursor.min(entries.len());
+    let mut used = entries.get(first).map_or(0, Vec::len);
+    while first > 0 && used + entries[first - 1].len() <= room {
+        first -= 1;
+        used += entries[first].len();
+    }
+    let rows = entries.into_iter().skip(first).flatten().take(room);
+    for (row, text) in rows.enumerate() {
+        line(frame, inner, row as u16, text);
+    }
+    let start = usize::from(inner.height).saturating_sub(question.len());
+    for (row, text) in question.iter().enumerate() {
+        let text = styled(pad(text, width), WARNING);
+        line(frame, inner, (start + row) as u16, text);
     }
 }
 
