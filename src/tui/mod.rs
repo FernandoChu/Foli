@@ -11,7 +11,8 @@ mod tests;
 mod theme;
 mod view;
 
-use std::io::{self, Stdout, stdout};
+use std::io::{self, Stdout, Write, stderr, stdout};
+use std::mem::ManuallyDrop;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -42,6 +43,9 @@ pub(crate) fn valid_bindings(text: &str) -> bool {
 
 /// How long to wait for a key before looking at finished jobs and signals.
 const TICK: Duration = Duration::from_millis(100);
+/// How long to wait for more input before drawing. Crossterm's `use-dev-tty` input source
+/// ignores events it has already read when the timeout is zero.
+const MORE: Duration = Duration::from_millis(1);
 /// How often to look for changes by other processes.
 const EXTERNAL: Duration = Duration::from_millis(500);
 
@@ -63,6 +67,12 @@ fn restore() {
         Show
     );
     let _ = disable_raw_mode();
+}
+
+/// Print a message after the interface has closed. Unlike `eprintln!`, this does not panic when
+/// the terminal is gone, which would abandon the tasks that are still running.
+fn report(message: &str) {
+    let _ = writeln!(stderr(), "foli: {message}");
 }
 
 /// Run until the user quits. Configuration problems are reported before the screen changes.
@@ -93,6 +103,8 @@ pub fn run() -> Result<ExitCode> {
         enable_raw_mode()
             .and_then(|()| execute!(stdout(), EnterAlternateScreen, EnableBracketedPaste))
             .and_then(|()| Terminal::new(CrosstermBackend::new(stdout())))
+            // Dropping it panics if the terminal is gone. `Restore` shows the cursor instead.
+            .map(ManuallyDrop::new)
             .and_then(|mut terminal| event_loop(&mut terminal, &mut app, &signal))
             .map_err(failed)
     };
@@ -104,19 +116,19 @@ pub fn run() -> Result<ExitCode> {
     // Late results have no form to return to, so their errors become status messages.
     app.mode = app::Mode::Normal;
     if app.working() > 0 {
-        eprintln!("foli: finishing {} task(s)...", app.working());
+        report(&format!("finishing {} task(s)...", app.working()));
         app.status = None;
         while app.wait_for_job(Duration::from_secs(1)) {
             if let Some(status) = app.status.take().filter(|status| status.error) {
-                eprintln!("foli: {}", printable(&status.text));
+                report(&printable(&status.text));
             }
         }
     }
-    result?;
-    Ok(match signal.load(Ordering::Relaxed) {
-        0 => ExitCode::SUCCESS,
-        number => ExitCode::from(128 + number as u8),
-    })
+    // A closed terminal sends SIGHUP and also makes drawing fail. The signal is the reason.
+    match signal.load(Ordering::Relaxed) {
+        0 => result.map(|()| ExitCode::SUCCESS),
+        number => Ok(ExitCode::from(128 + number as u8)),
+    }
 }
 
 fn event_loop(
@@ -159,7 +171,7 @@ fn event_loop(
                         break;
                     }
                 }
-                if app.quit || !event::poll(Duration::ZERO)? {
+                if app.quit || !event::poll(MORE)? {
                     break;
                 }
             }

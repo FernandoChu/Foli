@@ -567,13 +567,15 @@ fn finish(result: Result<Response>, json: bool) -> ExitCode {
                 text
             }
         };
-        let terminal = std::io::stderr().is_terminal();
+        // The terminal may be gone, so printing must not panic as `eprintln!` does.
+        let mut stderr = std::io::stderr();
+        let terminal = stderr.is_terminal();
         for warning in &response.warnings {
             let line = format!("warning: {} [{}]", warning.message, warning.code);
-            eprintln!("{}", shown(line, terminal));
+            let _ = writeln!(stderr, "{}", shown(line, terminal));
         }
         if let Some(error) = &response.error {
-            eprintln!("{}", shown(format!("error: {error}"), terminal));
+            let _ = writeln!(stderr, "{}", shown(format!("error: {error}"), terminal));
         }
         shown(response.text, std::io::stdout().is_terminal())
     };
