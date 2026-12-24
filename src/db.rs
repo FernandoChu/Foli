@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/005_downloads.sql"),
     include_str!("schema/006_organization.sql"),
     include_str!("schema/007_download_provider.sql"),
+    include_str!("schema/008_attachment_folders.sql"),
 ];
 
 pub(crate) const CURRENT_SCHEMA: i64 = MIGRATIONS.len() as i64;
@@ -268,6 +269,77 @@ mod tests {
         assert_eq!(version(&writer).unwrap(), MIGRATIONS.len());
         assert_eq!(count(&writer, "SELECT count(*) FROM items"), 1);
         assert_eq!(fs::read_dir(paths.backups()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn attachment_folders_keep_existing_files_downloads_and_text() {
+        let mut db = Connection::open_in_memory().unwrap();
+        configure(&db, WAIT).unwrap();
+        apply(&mut db, &MIGRATIONS[..7]).unwrap();
+        db.execute_batch(
+            "INSERT INTO items (id, revision, type, title, created_at, updated_at)
+             VALUES ('x', 1, 'book', 'X', '', ''), ('y', 1, 'book', 'Y', '', '');
+             INSERT INTO attachments (seq, id, item_id, original_name, path, origin, media_type,
+                 label, is_primary, size, mtime_ns, sha256, created_at, provider)
+             VALUES (7, 'a', 'x', 'o.pdf', 'a.pdf', 'downloaded', 'application/pdf',
+                 'Label', 1, 3, 4, 'hash', 'then', 'scihub');
+             INSERT INTO pdf_fts (rowid, body) VALUES (7, 'words');
+             INSERT INTO downloads (item_id, token, state, attachment_id, updated_at)
+             VALUES ('x', 't', 'saved', 'a', ''), ('y', 'u', 'failed', NULL, '');",
+        )
+        .unwrap();
+        apply(&mut db, MIGRATIONS).unwrap();
+
+        let text = |sql: &str| -> String { db.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            text(
+                "SELECT concat_ws('|', seq, id, item_id, original_name, folder, path, origin,
+                     media_type, label, is_primary, size, mtime_ns, sha256, created_at, provider)
+                 FROM attachments"
+            ),
+            "7|a|x|o.pdf||a.pdf|downloaded|application/pdf|Label|1|3|4|hash|then|scihub"
+        );
+        assert_eq!(
+            text(
+                "SELECT group_concat(item_id || coalesce(attachment_id, '-'), ' ') FROM
+                     (SELECT * FROM downloads ORDER BY item_id)"
+            ),
+            "xa y-"
+        );
+        assert!(
+            rows(&db, "PRAGMA foreign_key_check", [], |_| Ok(()))
+                .unwrap()
+                .is_empty()
+        );
+
+        // The same path can be used in different folders, but only once in each.
+        let add = |id: &str, folder: &str, origin: &str| {
+            db.execute(
+                "INSERT INTO attachments (id, item_id, original_name, folder, path, origin,
+                     media_type, is_primary, size, mtime_ns, sha256, created_at)
+                 VALUES (?1, 'x', '', ?2, 'a.pdf', ?3, '', 0, 0, 0, '', '')",
+                [id, folder, origin],
+            )
+        };
+        add("b", "books", "linked").unwrap();
+        assert!(add("c", "books", "linked").is_err());
+        assert!(add("d", "scans", "copied").is_err());
+
+        // Moving a file to another folder still invalidates its text, and deleting the
+        // attachment still clears the download.
+        let texts = "SELECT count(*) || '' FROM pdf_fts";
+        assert_eq!(text(texts), "1");
+        db.execute_batch(
+            "UPDATE attachments SET folder = 'scans', origin = 'linked' WHERE id = 'a'",
+        )
+        .unwrap();
+        assert_eq!(text(texts), "0");
+        db.execute_batch("DELETE FROM attachments WHERE id = 'a'")
+            .unwrap();
+        assert_eq!(
+            text("SELECT count(*) || '' FROM downloads WHERE attachment_id IS NULL"),
+            "2"
+        );
     }
 
     #[test]

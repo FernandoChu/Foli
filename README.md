@@ -555,11 +555,11 @@ Use `:diagnostics`, `:check` and `:recover` in the TUI or the following commands
 
 Run `:backup` or `foli backup` to create a verified snapshot in `~/.local/share/foli/backups/`.
 Choose another location with `foli backup --directory DIR` or set `directory` under `[backups]` in
-`config.toml`. Keep it outside the attachment folder, preferably on a separate disk.
+`config.toml`. Keep it outside the attachment folders, preferably on a separate disk.
 
-Each snapshot contains the database, configuration, all referenced files including linked files
-and those in trash, and a SHA-256 manifest. These directories are unencrypted and unsigned.
-Keep them private and restore only trusted snapshots. The database copies made automatically
+Each snapshot contains the database, configuration, a SHA-256 manifest and all referenced files,
+including linked files, files in [named folders](#behavior-worth-knowing) and those of references in
+trash. These directories are unencrypted and unsigned. Keep them private and restore only trusted snapshots. The database copies made automatically
 before schema upgrades lack attachments and cannot be used with `restore --backup`.
 
 Use the snapshot directory printed by `foli backup` (or `data.path` with `--json`). The destination
@@ -577,8 +577,8 @@ foli restore --backup "$snapshot" --to "$restored" && (
 )
 ```
 
-The restored home uses its own `~/Library`. Automatic exports and downloads are disabled. Review
-the saved configuration under `$restored/.config/foli/original-config/` before re-enabling any
+The restored home uses its own `~/Library`, and `~/Attachments/NAME` for each named folder.
+Automatic exports and downloads are disabled. Review the saved configuration under `$restored/.config/foli/original-config/` before re-enabling any
 external paths or commands.
 
 ## Behavior worth knowing
@@ -602,6 +602,13 @@ external paths or commands.
   moving a single file, relink it with `l` in the files list or `foli attachment relink`.
 - **File names.** Editing a reference does not rename its files. `r` in the files list or
   `foli attachment rename` does so for copies made by Foli.
+- **More folders.** To keep some files outside `~/Library`, for example because you sync it to a
+  phone, name their folder under `[attachments.folders]` below. Attach a file from `~/Books` as usual
+  and Foli links it in place, shown as `books: Topology.pdf`. Opening, searching, checking,
+  relinking and backups work as for other files, but Foli never renames or deletes files in these
+  folders. Copies and downloads still go to `~/Library`. Each attachment stores the folder's name
+  and a path inside it, so after moving the folder you only change the setting. Keep the name, and
+  use folders that do not contain each other or `~/Library`.
 - **Upgrades.** Before upgrading the database, Foli saves a verified copy in
   `~/.local/share/foli/backups/`.
 - **Merging.** Files of both records are kept. Preview conflicts with `foli merge TARGET SOURCE --dry-run`. To keep the target's values when fields conflict, pass `--keep-target`. The
@@ -627,6 +634,9 @@ automatic = true
 [attachments]
 directory = "~/Library"
 filename = "{title} - {authors} ({year})"   # also {key}
+
+# [attachments.folders]                     # none by default
+# books = "~/Books"
 
 [downloads]
 on_identifier_import = true

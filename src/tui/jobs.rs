@@ -375,7 +375,7 @@ fn report<T>(id: String, message: String, outcome: &Outcome<T>) -> Report {
 
 fn file_report(verb: &str, outcome: &Outcome<Attached>) -> Report {
     let value = &outcome.value;
-    let message = format!("{verb} {}", value.attachment.path);
+    let message = format!("{verb} {}", value.attachment.name());
     report(value.item.id.clone(), message, outcome)
 }
 

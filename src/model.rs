@@ -108,7 +108,10 @@ text_enum!(Origin {
 pub struct Attachment {
     pub id: String,
     pub original_name: String,
-    /// Relative to the configured attachment directory.
+    /// The configured folder that holds the file. Empty for the main attachment directory.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+    /// Relative to the folder.
     pub path: String,
     pub origin: Origin,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -124,6 +127,17 @@ pub struct Attachment {
     pub mtime_ns: i64,
     pub sha256: String,
     pub created_at: String,
+}
+
+impl Attachment {
+    /// The path for people to read, such as `books: Topology.pdf`.
+    pub fn name(&self) -> String {
+        if self.folder.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}: {}", self.folder, self.path)
+        }
+    }
 }
 
 fn author_role() -> Role {

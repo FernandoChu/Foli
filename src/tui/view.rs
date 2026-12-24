@@ -512,8 +512,8 @@ fn details(p: &Palette, frame: &mut Frame, area: Rect, item: &Item) {
         .attachments
         .iter()
         .map(|file| match &file.label {
-            Some(label) => format!("{} [{label}]", file.path),
-            None => file.path.clone(),
+            Some(label) => format!("{} [{label}]", file.name()),
+            None => file.name(),
         })
         .collect();
     facts.push(("Files", files.join(", "), d.files));
@@ -1101,7 +1101,7 @@ fn attach(p: &Palette, frame: &mut Frame, area: Rect, form: &AttachForm) {
             let action = if proposal.copy {
                 "Copies the file to:"
             } else {
-                "Already in the attachment folder; links it in place:"
+                "Already in an attachment folder; links it in place:"
             };
             line(frame, inner, 4, styled(fit(action, width), p.accent));
             let path = Input::new(&proposal.path.to_string_lossy());
@@ -1121,7 +1121,7 @@ fn files(p: &Palette, frame: &mut Frame, area: Rect, files: &Files) {
     let attachments = &files.item.attachments;
     let number = attachments.len().to_string().len() + 1;
     // Names tell the files apart. Widen the window for them and wrap what is still too long.
-    let longest = attachments.iter().map(|file| columns(&file.path)).max();
+    let longest = attachments.iter().map(|file| columns(&file.name())).max();
     let most = area.width.saturating_sub(4).max(76);
     let outer =
         u16::try_from(longest.unwrap_or(0) + number + 2).map_or(most, |w| w.clamp(76, most));
@@ -1167,7 +1167,7 @@ fn files(p: &Palette, frame: &mut Frame, area: Rect, files: &Files) {
             }
         };
         let mut entry = Vec::new();
-        for (row, name) in wrap(&file.path, width - number).iter().enumerate() {
+        for (row, name) in wrap(&file.name(), width - number).iter().enumerate() {
             let start = if row == 0 {
                 (index + 1).to_string()
             } else {

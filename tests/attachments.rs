@@ -294,3 +294,176 @@ fn bad_requests_leave_no_files_behind() {
     drop(lock);
     assert_eq!(sandbox.library_files(), ["references.bib"]);
 }
+
+/// A library whose configuration names `~/Books`, with one book in it.
+fn with_books() -> (Sandbox, PathBuf) {
+    let sandbox = Sandbox::new();
+    sandbox.add(DISPLAYED);
+    sandbox.configure(BOOKS);
+    let book = sandbox.home().join("Books/shelf/my book.pdf");
+    fs::create_dir_all(book.parent().unwrap()).unwrap();
+    fs::write(&book, "book").unwrap();
+    (sandbox, book)
+}
+
+const BOOKS: &str = "[attachments.folders]\nbooks = \"~/Books\"\n";
+
+#[test]
+fn files_in_a_named_folder_are_linked_and_never_changed() {
+    let (sandbox, book) = with_books();
+    let path = book.to_str().unwrap();
+    let planned = sandbox.ok(&["attach", "displayed", path, "--dry-run"], "");
+    assert_eq!(planned["path"], path);
+    let linked = sandbox.ok(&["attach", "displayed", path], "");
+    assert_eq!(linked["path"], path);
+    let file = &linked["attachment"];
+    assert_eq!(file["folder"], "books");
+    assert_eq!(file["path"], "shelf/my book.pdf");
+    assert_eq!(file["origin"], "linked");
+    assert_eq!(sandbox.library_files(), ["references.bib"]);
+    assert_eq!(
+        sandbox.ok(&["attach", "displayed", path], "")["created"],
+        false
+    );
+
+    let listed = list(&sandbox).remove(0);
+    assert_eq!(listed["absolute_path"], path);
+    assert_eq!(listed["status"], "ok");
+    let shown = sandbox.run(&["show", "displayed"]).expect(0).stdout;
+    assert!(shown.contains("books: shelf/my book.pdf"), "{shown}");
+    assert_eq!(sandbox.ok(&["check"], "")["ok"], true);
+
+    sandbox
+        .run(&["attachment", "rename", "displayed", "1", "--json"])
+        .expect_error(4, "attachment_not_managed");
+    sandbox
+        .run(&[
+            "attachment",
+            "remove",
+            "displayed",
+            "1",
+            "--delete-file",
+            "--json",
+        ])
+        .expect_error(4, "file_not_deleted");
+    assert_eq!(list(&sandbox).len(), 1);
+    sandbox.ok(&["trash", "displayed"], "");
+    let purged = sandbox.ok(&["purge", "displayed", "--confirm", "--delete-files"], "");
+    assert!(
+        purged.to_string().contains("books: shelf/my book.pdf"),
+        "{purged}"
+    );
+    assert_eq!(fs::read_to_string(&book).unwrap(), "book");
+}
+
+#[test]
+fn the_same_path_in_two_folders_is_two_files() {
+    let (sandbox, book) = with_books();
+    let copy = library(&sandbox).join("shelf/my book.pdf");
+    fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    fs::write(&copy, "paper").unwrap();
+    for path in [&book, &copy] {
+        let attached = sandbox.ok(&["attach", "displayed", path.to_str().unwrap()], "");
+        assert_eq!(attached["created"], true);
+    }
+    let files = list(&sandbox);
+    assert_eq!(files[0]["path"], files[1]["path"]);
+    assert_eq!(files[0]["folder"], "books");
+    // Files in the main directory look as they did before folders existed.
+    assert!(files[1].get("folder").is_none());
+
+    // Deleting one leaves the other.
+    sandbox.ok(
+        &["attachment", "remove", "displayed", "2", "--delete-file"],
+        "",
+    );
+    assert!(!copy.exists() && book.exists());
+    assert_eq!(list(&sandbox)[0]["status"], "ok");
+}
+
+#[test]
+fn a_file_can_move_between_the_main_directory_and_a_named_folder() {
+    let (sandbox, book) = with_books();
+    let source = source(&sandbox, "download.pdf", "book");
+    let first = sandbox.ok(&["attach", "displayed", &source], "");
+    assert_eq!(first["attachment"]["origin"], "copied");
+    let copy = PathBuf::from(text(&first["path"]));
+    fs::remove_file(&copy).unwrap();
+
+    // The check finds the same contents in the named folder.
+    let checked = sandbox.run(&["check", "--json"]).stdout;
+    assert!(checked.contains(book.to_str().unwrap()), "{checked}");
+
+    let relink = |path: &str| sandbox.ok(&["attachment", "relink", "displayed", "1", path], "");
+    let moved = relink(book.to_str().unwrap());
+    assert_eq!(moved["attachment"]["id"], first["attachment"]["id"]);
+    assert_eq!(moved["attachment"]["folder"], "books");
+    assert_eq!(moved["attachment"]["origin"], "linked");
+    let back = relink(&source);
+    assert!(back["attachment"].get("folder").is_none());
+    assert_eq!(back["attachment"]["origin"], "copied");
+    assert!(copy.exists() && book.exists());
+}
+
+#[test]
+fn folders_can_move_and_go_missing() {
+    let (sandbox, book) = with_books();
+    sandbox.ok(&["attach", "displayed", book.to_str().unwrap()], "");
+    let disk = sandbox.root().join("disk");
+    fs::rename(sandbox.home().join("Books"), &disk).unwrap();
+    assert_eq!(list(&sandbox)[0]["status"], "missing");
+    sandbox.configure(&format!(
+        "[attachments.folders]\nbooks = \"{}\"\n",
+        disk.display()
+    ));
+    assert_eq!(list(&sandbox)[0]["status"], "ok");
+
+    // Without the setting, the reference stays usable and the errors name the folder.
+    sandbox.configure("");
+    let listed = list(&sandbox).remove(0);
+    assert_eq!(listed["status"], "missing");
+    assert_eq!(listed["absolute_path"], json!(null));
+    let error = sandbox
+        .run(&["open", "displayed", "--json"])
+        .expect_error(1, "folder_not_configured");
+    assert!(error.to_string().contains("books"));
+    let checked = sandbox.run(&["check", "--json"]).stdout;
+    assert!(checked.contains("attachment_folder"), "{checked}");
+    sandbox.ok(
+        &["attachment", "set", "displayed", "1", "--label", "Book"],
+        "",
+    );
+    let removed = sandbox.ok(&["attachment", "remove", "displayed", "1"], "");
+    assert_eq!(removed["path"], json!(null));
+    assert!(list(&sandbox).is_empty());
+
+    sandbox.configure("[attachments.folders]\nbooks = \"~/Library/Books\"\n");
+    sandbox
+        .run(&["attachment", "list", "displayed", "--json"])
+        .expect_error(2, "invalid_config");
+}
+
+#[test]
+fn a_link_from_a_named_folder_protects_a_copy() {
+    let (sandbox, book) = with_books();
+    let paper = source(&sandbox, "paper.pdf", "one");
+    let copy = PathBuf::from(text(
+        &sandbox.ok(&["attach", "displayed", &paper], "")["path"],
+    ));
+    sandbox.add(r#"{"type":"book","title":"Other","key":"other"}"#);
+    let link = book.with_file_name("link.pdf");
+    std::os::unix::fs::symlink(&copy, &link).unwrap();
+    let linked = sandbox.ok(&["attach", "other", link.to_str().unwrap()], "");
+    assert_eq!(linked["attachment"]["folder"], "books");
+    sandbox
+        .run(&[
+            "attachment",
+            "remove",
+            "displayed",
+            "1",
+            "--delete-file",
+            "--json",
+        ])
+        .expect_error(4, "file_not_deleted");
+    assert!(copy.exists());
+}

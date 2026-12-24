@@ -187,6 +187,77 @@ pub struct Backups {
 pub struct Attachments {
     pub directory: String,
     pub filename: String,
+    /// More places with files, by name. Foli links to files there but never changes them.
+    pub folders: BTreeMap<String, String>,
+}
+
+/// The attachment directory and the named folders as absolute paths.
+#[derive(Debug, Clone)]
+pub struct Folders {
+    main: PathBuf,
+    named: BTreeMap<String, PathBuf>,
+}
+
+impl Folders {
+    /// Where Foli puts copies and downloads.
+    pub fn main(&self) -> &Path {
+        &self.main
+    }
+
+    /// The empty name stands for the main directory. `None` if the folder is not configured.
+    pub fn get(&self, name: &str) -> Option<&Path> {
+        if name.is_empty() {
+            Some(&self.main)
+        } else {
+            self.named.get(name).map(PathBuf::as_path)
+        }
+    }
+
+    pub fn named(&self) -> &BTreeMap<String, PathBuf> {
+        &self.named
+    }
+
+    /// Every folder with its name, starting with the main directory.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Path)> {
+        let named = self.named.iter();
+        std::iter::once(("", self.main.as_path()))
+            .chain(named.map(|(name, path)| (name.as_str(), path.as_path())))
+    }
+}
+
+/// Folder names are also directory names in backups.
+pub(crate) fn valid_folder_name(name: &str) -> bool {
+    (1..=64).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+impl Attachments {
+    /// Each file must have one address, so folders may not contain each other.
+    pub fn resolve(&self, paths: &Paths) -> Result<Folders> {
+        let main = paths.expand(&self.directory)?;
+        let mut named: BTreeMap<String, PathBuf> = BTreeMap::new();
+        for (name, path) in &self.folders {
+            if !valid_folder_name(name) {
+                return Err(Error::config(format!(
+                    "attachments.folders: '{name}' may only contain letters, digits, '-' and '_'"
+                )));
+            }
+            let path = paths.expand(path)?;
+            let others = named.iter().map(|(name, path)| (name.as_str(), path));
+            for (other, existing) in std::iter::once(("directory", &main)).chain(others) {
+                if path.starts_with(existing) || existing.starts_with(&path) {
+                    return Err(Error::config(format!(
+                        "attachments.folders: '{name}' overlaps '{other}'; \
+                         use folders that do not contain each other"
+                    )));
+                }
+            }
+            named.insert(name.clone(), path);
+        }
+        Ok(Folders { main, named })
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -323,6 +394,7 @@ impl Default for Attachments {
         Self {
             directory: "~/Library".into(),
             filename: "{title} - {authors} ({year})".into(),
+            folders: BTreeMap::new(),
         }
     }
 }
@@ -372,6 +444,7 @@ impl Config {
                 ));
             }
         }
+        config.attachments.resolve(paths)?;
         let providers = &config.downloads.providers;
         for (index, name) in providers.iter().enumerate() {
             if !matches!(name.as_str(), "first_party" | "scihub")
@@ -540,5 +613,40 @@ mod tests {
         assert_eq!(config.clipboard.command.unwrap().words(), ["xclip", "-i"]);
         assert_eq!(config.clipboard.citation, "\\cite{{keys}}");
         assert_eq!(config.attachments.directory, "~/Library");
+    }
+
+    #[test]
+    fn attachment_folders_have_plain_names_and_do_not_overlap() {
+        let paths = Paths::resolve(|name| (name == "HOME").then(|| "/home/me".into())).unwrap();
+        let resolve = |folders: &str| {
+            let text = format!("[attachments.folders]\n{folders}");
+            let config: Config = toml::from_str(&text).unwrap();
+            config.attachments.resolve(&paths)
+        };
+        let folders = resolve("books = \"~/Books\"\nscans_2 = \"/mnt/Library\"").unwrap();
+        let all: Vec<_> = folders.iter().collect();
+        assert_eq!(
+            all,
+            [
+                ("", Path::new("/home/me/Library")),
+                ("books", Path::new("/home/me/Books")),
+                ("scans_2", Path::new("/mnt/Library")),
+            ]
+        );
+        assert!(folders.get("other").is_none());
+        // A shared prefix of the name is not a shared folder.
+        resolve("more = \"~/Library 2\"").unwrap();
+        for bad in [
+            "\"a/b\" = \"~/Books\"",
+            "\"\" = \"~/Books\"",
+            "\"..\" = \"~/Books\"",
+            "books = \"Books\"",
+            "books = \"~/Library/Books\"",
+            "books = \"~/Library/\"",
+            "home = \"~/\"",
+            "a = \"~/Books\"\nb = \"~/Books/old\"",
+        ] {
+            assert_eq!(resolve(bad).unwrap_err().code, "invalid_config", "{bad}");
+        }
     }
 }

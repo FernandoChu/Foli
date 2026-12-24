@@ -129,7 +129,7 @@ impl Library {
                 Ok(()) => report.indexed += 1,
                 Err(e) => report
                     .failures
-                    .push(json!({"item_id":id,"path":file.path,"error":e})),
+                    .push(json!({"item_id":id,"path":file.name(),"error":e})),
             }
         }
         Ok(report)
@@ -149,8 +149,8 @@ impl Library {
         let seq: Option<i64> = tx
             .query_row(
                 "SELECT a.seq FROM attachments a JOIN items i ON a.item_id=i.id
-            WHERE a.item_id=?1 AND a.id=?2 AND a.path=?3 AND i.deleted_at IS NULL",
-                params![id, file.id, file.path],
+            WHERE a.item_id=?1 AND a.id=?2 AND a.path=?3 AND a.folder=?4 AND i.deleted_at IS NULL",
+                params![id, file.id, file.path, file.folder],
                 |r| r.get(0),
             )
             .optional()?;

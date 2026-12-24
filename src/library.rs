@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use crate::bib::{self, Rendered};
 use crate::citekey::{self, Formula};
-use crate::config::{Config, DEFAULT_EXPORT, Format, Paths};
+use crate::config::{Config, DEFAULT_EXPORT, Folders, Format, Paths};
 use crate::db::{self, LibraryLock};
 use crate::error::{Error, Kind, Result, Warning};
 use crate::fsutil::{self, MANAGED_HEADER};
@@ -1259,7 +1259,7 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
     item.attachments = db::rows(
         connection,
         "SELECT id, original_name, path, origin, media_type, label, is_primary, size, mtime_ns,
-                sha256, created_at, provider, retrieved_at, download_identifier
+                sha256, created_at, provider, retrieved_at, download_identifier, folder
          FROM attachments WHERE item_id = ?1 ORDER BY seq",
         [id],
         |row| {
@@ -1278,6 +1278,7 @@ pub(crate) fn load(connection: &Connection, id: &str) -> Result<Item> {
                 provider: row.get(11)?,
                 retrieved_at: row.get(12)?,
                 download_identifier: row.get(13)?,
+                folder: row.get(14)?,
             })
         },
     )?;

@@ -5,6 +5,7 @@ use super::{
     resolve, to_json,
 };
 use crate::attachments::{Attached, remove_row};
+use crate::config::Folders;
 use crate::db::{self, LibraryLock};
 use crate::error::{Error, Result};
 use crate::model::{Contributor, Item, ItemType, Override, Patch, TextField};
@@ -322,24 +323,27 @@ pub(crate) enum PurgeMode<'a> {
 /// Whether a file can go together with its reference, without asking about each one.
 fn removable(
     db: &Connection,
-    root: &std::path::Path,
+    folders: &Folders,
     file: &crate::model::Attachment,
     owner: &str,
 ) -> bool {
-    file.origin != crate::model::Origin::Linked && obstacle(db, root, file, owner).is_none()
+    file.origin != crate::model::Origin::Linked && obstacle(db, folders, file, owner).is_none()
 }
 
 /// Why deleting a file could lose something. Attachments of `owner` do not count as other uses.
 fn obstacle(
     db: &Connection,
-    root: &std::path::Path,
+    folders: &Folders,
     file: &crate::model::Attachment,
     owner: &str,
 ) -> Option<&'static str> {
     const UNCERTAIN: &str = "it could not be checked";
     const SHARED: &str = "another attachment uses this file";
+    if !file.folder.is_empty() {
+        return Some("Foli never deletes files in named folders");
+    }
     let shared = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM attachments WHERE path=?1 AND item_id<>?2)",
+        "SELECT EXISTS(SELECT 1 FROM attachments WHERE folder='' AND path=?1 AND item_id<>?2)",
         params![file.path, owner],
         |r| r.get::<_, bool>(0),
     );
@@ -348,25 +352,26 @@ fn obstacle(
         Ok(true) => return Some(SHARED),
         Err(_) => return Some(UNCERTAIN),
     }
-    let Ok(path) = super::check::regular(root, &file.path, false) else {
+    let Ok(path) = super::check::regular(folders.main(), &file.path, false) else {
         return Some("it is missing or a symbolic link");
     };
-    // A different relative name may be a symbolic link to this copy.
+    // Another name, possibly in a named folder, may be a symbolic link to this copy.
     let Ok(canonical) = path.canonicalize() else {
         return Some(UNCERTAIN);
     };
     let Ok(other_paths) = db::rows(
         db,
-        "SELECT DISTINCT path FROM attachments WHERE path<>?1",
+        "SELECT DISTINCT folder,path FROM attachments WHERE folder<>'' OR path<>?1",
         [&file.path],
-        |r| r.get::<_, String>(0),
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
     ) else {
         return Some(UNCERTAIN);
     };
-    if other_paths
-        .iter()
-        .any(|name| root.join(name).canonicalize().is_ok_and(|p| p == canonical))
-    {
+    if other_paths.iter().any(|(folder, name)| {
+        folders
+            .get(folder)
+            .is_some_and(|root| root.join(name).canonicalize().is_ok_and(|p| p == canonical))
+    }) {
         return Some(SHARED);
     }
     match std::fs::File::open(path).and_then(|f| crate::attachments::digest(f, std::io::sink())) {
@@ -386,11 +391,11 @@ impl Library {
         if_revision: Option<i64>,
         dry_run: bool,
     ) -> Result<Outcome<Attached>> {
-        let root = self.attachment_dir()?;
+        let folders = self.folders()?;
         let mut outcome = self.mutate(dry_run, |db| {
-            let mut change = remove_row(db, &root, selector, which, if_revision)?;
+            let mut change = remove_row(db, &folders, selector, which, if_revision)?;
             // The row is gone, so every remaining use belongs to something else.
-            if let Some(reason) = obstacle(db, &root, &change.value.attachment, "") {
+            if let Some(reason) = obstacle(db, &folders, &change.value.attachment, "") {
                 return Err(Error::conflict(
                     "file_not_deleted",
                     format!("Nothing was deleted: {reason}"),
@@ -406,8 +411,8 @@ impl Library {
         let file = &outcome.value.attachment;
         let deleted =
             LibraryLock::acquire(&self.paths, self.config.lock_timeout()).is_ok_and(|_lock| {
-                obstacle(&self.connection, &root, file, "").is_none()
-                    && std::fs::remove_file(root.join(&file.path)).is_ok()
+                obstacle(&self.connection, &folders, file, "").is_none()
+                    && std::fs::remove_file(folders.main().join(&file.path)).is_ok()
             });
         outcome.value.deleted = deleted;
         if !deleted {
@@ -454,7 +459,7 @@ impl Library {
         if targets.is_empty() {
             return Err(Error::invalid("Select a reference first"));
         }
-        let root = self.attachment_dir()?;
+        let folders = self.folders()?;
         let dry_run = match mode {
             PurgeMode::Single { dry_run, .. } => dry_run,
             PurgeMode::Preview => true,
@@ -498,10 +503,10 @@ impl Library {
                     removed: vec![],
                 };
                 for file in item.attachments {
-                    if delete(&file.path) && removable(db, &root, &file, &id) {
+                    if delete(&file.path) && removable(db, &folders, &file, &id) {
                         candidates.push((value.len(), file));
                     } else {
-                        record.kept.push(file.path)
+                        record.kept.push(file.name())
                     }
                 }
                 value.push(record);
@@ -536,12 +541,12 @@ impl Library {
             for (index, file) in candidates {
                 if dry_run
                     || (matches!(lock, Some(Ok(_)))
-                        && removable(&self.connection, &root, &file, "")
-                        && std::fs::remove_file(root.join(&file.path)).is_ok())
+                        && removable(&self.connection, &folders, &file, "")
+                        && std::fs::remove_file(folders.main().join(&file.path)).is_ok())
                 {
                     result.value[index].removed.push(file.path);
                 } else {
-                    result.value[index].kept.push(file.path);
+                    result.value[index].kept.push(file.name());
                     result.export_error.get_or_insert_with(|| {
                         Error::new(
                             crate::error::Kind::Partial,

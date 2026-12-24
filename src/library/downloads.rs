@@ -146,10 +146,10 @@ impl Paper {
         })
     }
 
-    fn attached<'a>(&self, item: &'a Item, root: &std::path::Path) -> Option<&'a Attachment> {
+    fn attached<'a>(&self, item: &'a Item, folders: &Folders) -> Option<&'a Attachment> {
         item.attachments.iter().find(|a| {
             a.media_type == "application/pdf"
-                && root.join(&a.path).is_file()
+                && folders.path(a).is_some_and(|path| path.is_file())
                 && match &a.download_identifier {
                     Some(id) => id.eq_ignore_ascii_case(&self.identifier),
                     None => a
@@ -189,7 +189,7 @@ impl Library {
         if !cancel && self.config.downloads.providers_for(provider)?.is_empty() {
             return Err(Error::config("No download providers enabled"));
         }
-        let root = self.attachment_dir()?;
+        let folders = self.folders()?;
         let change = self.mutate(dry, |db| {
             let id = resolve(db, selector)?;
             if cancel {
@@ -208,7 +208,7 @@ impl Library {
                 let item = load(db, &id)?;
                 let paper = Paper::for_item(db, &item)?;
                 enqueue(db, &id, provider)?;
-                if dry && let Some(a) = paper.attached(&item, &root) {
+                if dry && let Some(a) = paper.attached(&item, &folders) {
                     db.execute(
                         "UPDATE downloads SET state='skipped',attachment_id=?2
                         WHERE item_id=?1 AND state='queued'",
@@ -481,8 +481,8 @@ impl Library {
         let db = &self.connection;
         let item = load(db, &job.item_id)?;
         let paper = Paper::for_item(db, &item)?;
-        let root = self.attachment_dir()?;
-        if let Some(existing) = paper.attached(&item, &root) {
+        let folders = self.folders()?;
+        if let Some(existing) = paper.attached(&item, &folders) {
             db.execute(
                 "UPDATE downloads SET state='skipped',attachment_id=?2,updated_at=?3,
                 attempts='[\"PDF already attached\"]' WHERE token=?1 AND state='running'",
@@ -575,10 +575,10 @@ impl Library {
                     "Identifiers changed during download. Retry.",
                 ));
             }
-            let (id, state) = if let Some(existing) = paper.attached(&latest, &root) {
+            let (id, state) = if let Some(existing) = paper.attached(&latest, &folders) {
                 (existing.id.clone(), "skipped")
             } else {
-                incoming.publish(db, &latest, &root, &template, &mut published)?
+                incoming.publish(db, &latest, &folders, &template, &mut published)?
             };
             db.execute(
                 "UPDATE downloads SET state=?2,provider=?3,attempts=?4,

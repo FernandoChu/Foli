@@ -3,6 +3,9 @@
 //! Hashing and copying happen before the library lock is taken. The copy is staged beside its
 //! destination and published under a new name, so no existing file is ever overwritten.
 //! Detaching a file leaves it on disk.
+//!
+//! Copies and downloads go to the main attachment directory. Files in it or in a folder named in
+//! the configuration are linked in place. Foli never renames or deletes files in named folders.
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
@@ -15,6 +18,7 @@ use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
+use crate::config::Folders;
 use crate::db;
 use crate::error::{Error, Kind, Result, Warning};
 use crate::library::{Change, Library, Outcome, load, require_active, require_revision, resolve};
@@ -38,7 +42,8 @@ pub struct AttachOptions {
 pub struct Attached {
     pub item: Item,
     pub attachment: Attachment,
-    pub path: PathBuf,
+    /// `None` if the folder of the file is not configured.
+    pub path: Option<PathBuf>,
     /// An existing attachment can change without creating another record.
     pub created: bool,
     /// False when the request was already satisfied.
@@ -54,6 +59,14 @@ impl Attached {
             "Detached and deleted:"
         } else {
             "Detached, file kept:"
+        }
+    }
+
+    /// The absolute path, if it is known.
+    pub fn location(&self) -> String {
+        match &self.path {
+            Some(path) => path.to_string_lossy().into_owned(),
+            None => self.attachment.name(),
         }
     }
 }
@@ -117,7 +130,7 @@ impl<'a> Downloaded<'a> {
         self,
         db: &Connection,
         item: &Item,
-        root: &Path,
+        folders: &Folders,
         template: &str,
         published: &mut Option<PathBuf>,
     ) -> Result<(String, &'static str)> {
@@ -128,7 +141,9 @@ impl<'a> Downloaded<'a> {
             identifier,
         } = self;
         for a in &item.attachments {
-            let path = root.join(&a.path);
+            let Some(path) = folders.path(a) else {
+                continue;
+            };
             if fs::metadata(&path).is_ok_and(|m| m.is_file() && size(&m) == content.size)
                 && observe(&path).is_ok_and(|other| other.sha256 == content.sha256)
             {
@@ -136,10 +151,10 @@ impl<'a> Downloaded<'a> {
             }
         }
         let name = FileName::new(template, item, None, Some("pdf"))?;
-        let (path, origin) = settle(
+        let Settled { place, origin } = settle(
             db,
             None,
-            root,
+            folders.main(),
             &name,
             &content,
             Placement::Staged(file),
@@ -158,7 +173,7 @@ impl<'a> Downloaded<'a> {
             params![
                 id,
                 item.id,
-                path,
+                place.path,
                 origin,
                 item.attachments.is_empty(),
                 content.size,
@@ -174,9 +189,22 @@ impl<'a> Downloaded<'a> {
     }
 }
 
+/// A file in the main directory or a named folder. The path is relative to the folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    folder: String,
+    path: String,
+}
+
+impl Place {
+    fn holds(&self, attachment: &Attachment) -> bool {
+        self.folder == attachment.folder && self.path == attachment.path
+    }
+}
+
 enum Placement {
-    /// Already in the attachment directory, at this relative path.
-    InPlace(String),
+    /// Already in one of the folders.
+    InPlace(Place),
     Staged(NamedTempFile),
     /// A dry run that would copy.
     Planned,
@@ -188,18 +216,49 @@ struct Incoming {
     placement: Placement,
 }
 
+/// Where a file ended up and how it got there.
+struct Settled {
+    place: Place,
+    origin: Origin,
+}
+
+impl Folders {
+    /// `None` if the folder of the file is not configured.
+    pub fn path(&self, attachment: &Attachment) -> Option<PathBuf> {
+        self.get(&attachment.folder)
+            .map(|folder| folder.join(&attachment.path))
+    }
+}
+
 impl Library {
+    pub fn folders(&self) -> Result<Folders> {
+        self.config.attachments.resolve(&self.paths)
+    }
+
+    /// The main directory, which receives copies and downloads.
     pub fn attachment_dir(&self) -> Result<PathBuf> {
         self.paths.expand(&self.config.attachments.directory)
     }
 
     pub fn attachment_path(&self, attachment: &Attachment) -> Result<PathBuf> {
-        Ok(self.attachment_dir()?.join(&attachment.path))
+        self.folders()?.path(attachment).ok_or_else(|| {
+            Error::new(
+                Kind::Failure,
+                "folder_not_configured",
+                format!(
+                    "the folder of {} is not configured; add '{}' under [attachments.folders]",
+                    attachment.name(),
+                    attachment.folder
+                ),
+            )
+        })
     }
 
     /// Compare a file with its last observation, without reading the contents.
     pub fn attachment_status(&self, attachment: &Attachment) -> Result<FileStatus> {
-        let path = self.attachment_path(attachment)?;
+        let Some(path) = self.folders()?.path(attachment) else {
+            return Ok(FileStatus::Missing);
+        };
         Ok(match fs::metadata(path) {
             Ok(found) if !found.is_file() => FileStatus::Missing,
             Ok(found)
@@ -242,11 +301,14 @@ impl Library {
     /// Preview the destination of a file. Attaching may still pick a higher number or reuse
     /// an identical file, because only then are the contents compared.
     pub fn propose(&self, item: &Item, source: &Path, label: Option<&str>) -> Result<Proposal> {
-        let root = self.attachment_dir()?;
-        let located = locate(&root, source)?;
-        if let Some(relative) = located.inside {
+        let folders = self.folders()?;
+        let root = folders.main();
+        let located = locate(&folders, source)?;
+        if let Some(place) = &located.inside
+            && let Some(folder) = folders.get(&place.folder)
+        {
             return Ok(Proposal {
-                path: root.join(relative),
+                path: folder.join(&place.path),
                 copy: false,
             });
         }
@@ -263,7 +325,8 @@ impl Library {
         })
     }
 
-    /// Attach a file. Files in the attachment directory are linked in place, others are copied.
+    /// Attach a file. Files in the main directory or a named folder are linked in place, others
+    /// are copied into the main directory.
     pub fn attach(
         &mut self,
         selector: &str,
@@ -275,10 +338,10 @@ impl Library {
         require_revision(&item, options.if_revision)?;
         require_active(&item)?;
         let label = clean_label(options.label.as_deref());
-        let root = self.attachment_dir()?;
+        let folders = self.folders()?;
         let template = self.config.attachments.filename.clone();
         FileName::new(&template, &item, label.as_deref(), None)?;
-        let incoming = prepare(&root, source, options.dry_run)?;
+        let incoming = prepare(&folders, source, options.dry_run)?;
 
         let mut published = None;
         let result = self.mutate(options.dry_run, |connection| {
@@ -286,9 +349,11 @@ impl Library {
             require_revision(&item, options.if_revision)?;
             require_active(&item)?;
 
-            let same_path = |attachment: &&Attachment| matches!(&incoming.placement, Placement::InPlace(path) if *path == attachment.path);
+            let same_path = |attachment: &&Attachment| matches!(&incoming.placement, Placement::InPlace(place) if place.holds(attachment));
             let same_content = |attachment: &&Attachment| {
-                let path = root.join(&attachment.path);
+                let Some(path) = folders.path(attachment) else {
+                    return attachment.sha256 == incoming.content.sha256;
+                };
                 // An external viewer may have annotated or replaced this copy.
                 match fs::metadata(&path) {
                     Ok(m) if size(&m) != incoming.content.size || !m.is_file() => false,
@@ -304,10 +369,10 @@ impl Library {
                 .or_else(|| item.attachments.iter().find(same_content))
                 .cloned();
             if let Some(existing) = existing {
-                let linked = matches!(&incoming.placement, Placement::InPlace(path) if *path == existing.path);
+                let linked = matches!(&incoming.placement, Placement::InPlace(place) if place.holds(&existing));
                 return already_attached(
                     connection,
-                    &root,
+                    &folders,
                     &item,
                     existing,
                     linked.then_some(&incoming.content),
@@ -322,18 +387,22 @@ impl Library {
                 content,
                 placement,
             } = incoming;
-            let (path, origin) = settle(connection, None, &root, &name, &content, placement, &mut published)?;
-            if let Some(existing) = item.attachments.iter().find(|other| other.path == path) {
+            let settled = settle(connection, None, folders.main(), &name, &content, placement, &mut published)?;
+            if let Some(existing) = item.attachments.iter().find(|other| settled.place.holds(other)) {
                 // The stored checksum was out of date, but the file itself is identical.
                 return already_attached(
                     connection,
-                    &root,
+                    &folders,
                     &item,
                     existing.clone(),
                     Some(&content),
                     options.primary,
                 );
             }
+            let Settled {
+                place: Place { folder, path },
+                origin,
+            } = settled;
             if origin == Origin::Linked && name_of(&path) != original_name {
                 let message = format!("reused the identical file {path}");
                 warnings.push(Warning::new("file_reused", message, &item.id));
@@ -345,8 +414,8 @@ impl Library {
             let id = Uuid::new_v4().to_string();
             connection.execute(
                 "INSERT INTO attachments (id, item_id, original_name, path, origin, media_type,
-                     label, is_primary, size, mtime_ns, sha256, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                     label, is_primary, size, mtime_ns, sha256, created_at, folder)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 params![
                     id,
                     item.id,
@@ -359,10 +428,11 @@ impl Library {
                     content.size,
                     content.mtime_ns,
                     content.sha256,
-                    db::now(connection)?
+                    db::now(connection)?,
+                    folder
                 ],
             )?;
-            let mut change = finish(connection, &root, &item.id, &id, warnings)?;
+            let mut change = finish(connection, &folders, &item.id, &id, warnings)?;
             change.value.created = true;
             Ok(change)
         });
@@ -384,9 +454,9 @@ impl Library {
         require_active(&item)?;
         // A position could shift before the lock is taken, so settle on the UUID now.
         let id = find(&item, which)?.id.clone();
-        let root = self.attachment_dir()?;
+        let folders = self.folders()?;
         let template = self.config.attachments.filename.clone();
-        let incoming = prepare(&root, source, dry_run)?;
+        let incoming = prepare(&folders, source, dry_run)?;
 
         let mut published = None;
         let result = self.mutate(dry_run, |connection| {
@@ -405,10 +475,10 @@ impl Library {
                 before.label.as_deref(),
                 extension(&original_name),
             )?;
-            let (path, origin) = settle(
+            let settled = settle(
                 connection,
                 Some(&id),
-                &root,
+                folders.main(),
                 &name,
                 &content,
                 placement,
@@ -417,11 +487,14 @@ impl Library {
             if item
                 .attachments
                 .iter()
-                .any(|other| other.id != id && other.path == path)
+                .any(|other| other.id != id && settled.place.holds(other))
             {
                 return Err(Error::conflict(
                     "already_attached",
-                    format!("{path} is already another attachment of {}", item.key),
+                    format!(
+                        "{} is already another attachment of {}",
+                        settled.place.path, item.key
+                    ),
                 ));
             }
             let mut warnings = Vec::new();
@@ -430,14 +503,16 @@ impl Library {
                 warnings.push(Warning::new("content_changed", message, &item.id));
             }
             // Foli may rename only files it created itself.
-            let origin = if path == before.path {
+            let origin = if settled.place.holds(before) {
                 before.origin
             } else {
-                origin
+                settled.origin
             };
+            let Place { folder, path } = settled.place;
             connection.execute(
                 "UPDATE attachments SET original_name = ?2, path = ?3, origin = ?4,
-                     media_type = ?5, size = ?6, mtime_ns = ?7, sha256 = ?8 WHERE id = ?1",
+                     media_type = ?5, size = ?6, mtime_ns = ?7, sha256 = ?8, folder = ?9
+                 WHERE id = ?1",
                 params![
                     id,
                     original_name,
@@ -446,10 +521,11 @@ impl Library {
                     media_type(&path),
                     content.size,
                     content.mtime_ns,
-                    content.sha256
+                    content.sha256,
+                    folder
                 ],
             )?;
-            finish(connection, &root, &item.id, &id, warnings)
+            finish(connection, &folders, &item.id, &id, warnings)
         });
         discard_unless_saved(&result, published);
         result
@@ -465,7 +541,7 @@ impl Library {
         if_revision: Option<i64>,
         dry_run: bool,
     ) -> Result<Outcome<Attached>> {
-        let root = self.attachment_dir()?;
+        let folders = self.folders()?;
         self.mutate(dry_run, |connection| {
             let item = load(connection, &resolve(connection, selector)?)?;
             require_revision(&item, if_revision)?;
@@ -477,7 +553,7 @@ impl Library {
             };
             let primary = primary || before.primary;
             if (primary, &label) == (before.primary, &before.label) {
-                return Ok(unchanged(&root, item.clone(), before, Vec::new()));
+                return Ok(unchanged(&folders, item.clone(), before, Vec::new()));
             }
             if primary {
                 clear_primary(connection, &item.id)?;
@@ -486,7 +562,7 @@ impl Library {
                 "UPDATE attachments SET is_primary = ?2, label = ?3 WHERE id = ?1",
                 params![before.id, primary, label],
             )?;
-            finish(connection, &root, &item.id, &before.id, Vec::new())
+            finish(connection, &folders, &item.id, &before.id, Vec::new())
         })
     }
 
@@ -498,7 +574,8 @@ impl Library {
         if_revision: Option<i64>,
         dry_run: bool,
     ) -> Result<Outcome<Attached>> {
-        let root = self.attachment_dir()?;
+        let folders = self.folders()?;
+        let root = folders.main();
         let template = self.config.attachments.filename.clone();
         let mut published = None;
         let mut old = None;
@@ -507,6 +584,7 @@ impl Library {
             require_revision(&item, if_revision)?;
             require_active(&item)?;
             let before = find(&item, which)?.clone();
+            // This includes every file in a named folder.
             if before.origin == Origin::Linked {
                 return Err(Error::conflict(
                     "attachment_not_managed",
@@ -514,7 +592,7 @@ impl Library {
                 ));
             }
             let shared: i64 = connection.query_row(
-                "SELECT count(*) FROM attachments WHERE path = ?1",
+                "SELECT count(*) FROM attachments WHERE folder = '' AND path = ?1",
                 [&before.path],
                 |row| row.get(0),
             )?;
@@ -544,7 +622,7 @@ impl Library {
                 let candidate = folder.join(name.numbered(number));
                 let candidate = candidate.to_string_lossy().into_owned();
                 if candidate == before.path {
-                    return Ok(unchanged(&root, item.clone(), before, Vec::new()));
+                    return Ok(unchanged(&folders, item.clone(), before, Vec::new()));
                 }
                 if reserved(connection, &candidate, None)? {
                     number += 1;
@@ -578,7 +656,7 @@ impl Library {
                 params![before.id, path],
             )?;
             old = Some(from);
-            finish(connection, &root, &item.id, &before.id, Vec::new())
+            finish(connection, &folders, &item.id, &before.id, Vec::new())
         });
         discard_unless_saved(&result, published);
         if !dry_run
@@ -598,9 +676,9 @@ impl Library {
         if_revision: Option<i64>,
         dry_run: bool,
     ) -> Result<Outcome<Attached>> {
-        let root = self.attachment_dir()?;
+        let folders = self.folders()?;
         self.mutate(dry_run, |connection| {
-            remove_row(connection, &root, selector, which, if_revision)
+            remove_row(connection, &folders, selector, which, if_revision)
         })
     }
 
@@ -623,7 +701,7 @@ impl Library {
 /// Remove an attachment from its item without touching the file.
 pub(crate) fn remove_row(
     connection: &Connection,
-    root: &Path,
+    folders: &Folders,
     selector: &str,
     which: &str,
     if_revision: Option<i64>,
@@ -644,7 +722,7 @@ pub(crate) fn remove_row(
     Ok(Change {
         value: Attached {
             item: load(connection, &item.id)?,
-            path: root.join(&attachment.path),
+            path: folders.path(&attachment),
             attachment,
             created: false,
             changed: true,
@@ -691,7 +769,7 @@ fn touch(connection: &Connection, item_id: &str) -> Result<()> {
 
 fn finish(
     connection: &Connection,
-    root: &Path,
+    folders: &Folders,
     item_id: &str,
     attachment_id: &str,
     warnings: Vec<Warning>,
@@ -701,7 +779,7 @@ fn finish(
     let attachment = find(&item, attachment_id)?.clone();
     Ok(Change {
         value: Attached {
-            path: root.join(&attachment.path),
+            path: folders.path(&attachment),
             item,
             attachment,
             created: false,
@@ -714,14 +792,14 @@ fn finish(
 }
 
 fn unchanged(
-    root: &Path,
+    folders: &Folders,
     item: Item,
     attachment: Attachment,
     warnings: Vec<Warning>,
 ) -> Change<Attached> {
     Change {
         value: Attached {
-            path: root.join(&attachment.path),
+            path: folders.path(&attachment),
             item,
             attachment,
             created: false,
@@ -736,7 +814,7 @@ fn unchanged(
 /// Repeating an attach succeeds without a new row. `observed` refreshes the stored checksum.
 fn already_attached(
     connection: &Connection,
-    root: &Path,
+    folders: &Folders,
     item: &Item,
     existing: Attachment,
     observed: Option<&Content>,
@@ -752,10 +830,10 @@ fn already_attached(
         )?;
     }
     let mut warnings = Vec::new();
-    if !root.join(&existing.path).is_file() {
+    if !folders.path(&existing).is_some_and(|path| path.is_file()) {
         let message = format!(
             "already attached, but {} is missing; relink the attachment",
-            existing.path
+            existing.name()
         );
         warnings.push(Warning::new("attachment_missing", message, &item.id));
     }
@@ -767,9 +845,9 @@ fn already_attached(
         )?;
     }
     if modified.is_some() || (primary && !existing.primary) {
-        return finish(connection, root, &item.id, &existing.id, warnings);
+        return finish(connection, folders, &item.id, &existing.id, warnings);
     }
-    Ok(unchanged(root, item.clone(), existing, warnings))
+    Ok(unchanged(folders, item.clone(), existing, warnings))
 }
 
 /// Warn when another item has the same file, which often means a duplicate record.
@@ -803,11 +881,11 @@ pub(crate) fn discard_unless_saved<T>(result: &Result<T>, published: Option<Path
 
 struct Located {
     name: String,
-    inside: Option<String>,
+    inside: Option<Place>,
 }
 
-/// Check a source file and find out whether it already is in the attachment directory.
-fn locate(root: &Path, source: &Path) -> Result<Located> {
+/// Check a source file and find out whether it already is in one of the folders.
+fn locate(folders: &Folders, source: &Path) -> Result<Located> {
     let failed = |error: io::Error| {
         if error.kind() == ErrorKind::NotFound {
             let message = format!("{} does not exist", source.display());
@@ -837,26 +915,36 @@ fn locate(root: &Path, source: &Path) -> Result<Located> {
     };
     let direct = fs::canonicalize(parent).map_err(failed)?.join(&name);
 
+    let roots: Vec<(&str, PathBuf)> = folders
+        .iter()
+        .filter_map(|(folder, root)| Some((folder, fs::canonicalize(root).ok()?)))
+        .collect();
     let mut inside = None;
-    if let Ok(root) = fs::canonicalize(root) {
-        // Prefer the name in the directory over the target of a symbolic link there.
-        for path in [&direct, &target] {
-            if let Ok(relative) = path.strip_prefix(&root) {
-                inside = Some(relative.to_str().ok_or_else(not_text)?.to_string());
-                break;
-            }
+    // Prefer the name in the directory over the target of a symbolic link there.
+    for path in [&direct, &target] {
+        // Symbolic links can still nest folders. The innermost one holds the file.
+        let nearest = roots
+            .iter()
+            .filter_map(|(folder, root)| Some((folder, path.strip_prefix(root).ok()?)))
+            .min_by_key(|(_, relative)| relative.components().count());
+        if let Some((folder, relative)) = nearest {
+            inside = Some(Place {
+                folder: (*folder).to_string(),
+                path: relative.to_str().ok_or_else(not_text)?.to_string(),
+            });
+            break;
         }
     }
     Ok(Located { name, inside })
 }
 
-fn prepare(root: &Path, source: &Path, dry_run: bool) -> Result<Incoming> {
-    let located = locate(root, source)?;
+fn prepare(folders: &Folders, source: &Path, dry_run: bool) -> Result<Incoming> {
+    let located = locate(folders, source)?;
     let (placement, content) = match located.inside {
-        Some(relative) => (Placement::InPlace(relative), observe(source)?),
+        Some(place) => (Placement::InPlace(place), observe(source)?),
         None if dry_run => (Placement::Planned, observe(source)?),
         None => {
-            let (file, content) = stage(root, source)?;
+            let (file, content) = stage(folders.main(), source)?;
             (Placement::Staged(file), content)
         }
     };
@@ -938,16 +1026,17 @@ fn stage(root: &Path, source: &Path) -> Result<(NamedTempFile, Content)> {
 }
 
 /// A missing file can still be referenced by an item (including in trash).
-/// Only explicit relinking can put a new file at such a path.
+/// Only explicit relinking can put a new file at such a path. Paths are in the main directory.
 fn reserved(connection: &Connection, path: &str, except: Option<&str>) -> Result<bool> {
     Ok(connection.query_row(
-        "SELECT EXISTS (SELECT 1 FROM attachments WHERE path = ?1 AND id IS NOT ?2)",
+        "SELECT EXISTS (SELECT 1 FROM attachments
+                 WHERE folder = '' AND path = ?1 AND id IS NOT ?2)",
         params![path, except],
         |row| row.get(0),
     )?)
 }
 
-/// Give the file its final name. Returns the relative path and how the file got there.
+/// Give the file its final name. `root` is the main directory.
 fn settle(
     connection: &Connection,
     relinking: Option<&str>,
@@ -956,9 +1045,21 @@ fn settle(
     content: &Content,
     placement: Placement,
     published: &mut Option<PathBuf>,
-) -> Result<(String, Origin)> {
+) -> Result<Settled> {
+    let settled = |path, origin| Settled {
+        place: Place {
+            folder: String::new(),
+            path,
+        },
+        origin,
+    };
     let mut staged = match placement {
-        Placement::InPlace(path) => return Ok((path, Origin::Linked)),
+        Placement::InPlace(place) => {
+            return Ok(Settled {
+                place,
+                origin: Origin::Linked,
+            });
+        }
         Placement::Staged(file) => Some(file),
         Placement::Planned => None,
     };
@@ -971,7 +1072,7 @@ fn settle(
             continue;
         }
         match staged.take() {
-            None if !exists(&path) => return Ok((candidate, Origin::Copied)),
+            None if !exists(&path) => return Ok(settled(candidate, Origin::Copied)),
             None => {}
             Some(file) => match file.persist_noclobber(&path) {
                 Ok(_) => {
@@ -979,7 +1080,7 @@ fn settle(
                         let _ = directory.sync_all();
                     }
                     *published = Some(path);
-                    return Ok((candidate, Origin::Copied));
+                    return Ok(settled(candidate, Origin::Copied));
                 }
                 Err(error) if error.error.kind() == ErrorKind::AlreadyExists => {
                     staged = Some(error.file);
@@ -995,7 +1096,7 @@ fn settle(
             .is_ok_and(|found| found.is_file() && size(&found) == content.size)
             && observe(&path).is_ok_and(|found| found.sha256 == content.sha256);
         if identical {
-            return Ok((candidate, Origin::Linked));
+            return Ok(settled(candidate, Origin::Linked));
         }
         number += 1;
     }

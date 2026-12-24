@@ -3,11 +3,12 @@
 //! A snapshot is a directory that holds everything needed to rebuild a library:
 //!
 //! ```text
-//! foli-backup-v1-20260102T030405Z-1a2b3c4d/
+//! foli-backup-v2-20260102T030405Z-1a2b3c4d/
 //!   manifest.json          size, modification time and SHA-256 of every other file
 //!   library.sqlite3
 //!   config/                config.toml, keybindings.toml and theme.toml, when present
 //!   attachments/           every referenced file, under its path in the attachment directory
+//!   folders/books/         the same for each named attachment folder, here `books`
 //! ```
 //!
 //! Snapshots and restored homes are built in a private directory beside their destination,
@@ -28,19 +29,22 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::citekey::Formula;
-use crate::config::{Citekeys, Config, Paths};
+use crate::config::{Citekeys, Config, Folders, Paths, valid_folder_name};
 use crate::db::{self, LibraryLock};
 use crate::error::{Error, Kind, Result};
 use crate::library::Library;
 
 const FORMAT: &str = "foli-backup";
-const VERSION: u32 = 1;
+/// Version 2 added named attachment folders. Version 1 is still read.
+const VERSION: u32 = 2;
 const PREFIX: &str = "foli-backup-v";
 const MANIFEST: &str = "manifest.json";
 const DATABASE: &str = "library.sqlite3";
 const CONFIG_FILES: [&str; 3] = ["config.toml", "keybindings.toml", "theme.toml"];
 /// Where a restored home keeps the original configuration. Foli never reads it.
 const ORIGINAL_CONFIG: &str = "original-config";
+/// Where a restored home keeps named attachment folders.
+const RESTORED_FOLDERS: &str = "~/Attachments";
 
 /// The result of creating, verifying or restoring a snapshot.
 #[derive(Debug, Clone, Serialize)]
@@ -92,7 +96,7 @@ impl Manifest {
             files: self
                 .files
                 .iter()
-                .filter(|entry| entry.path.starts_with("attachments/"))
+                .filter(|entry| is_attachment(&entry.path))
                 .count(),
             bytes: total(&self.files),
             schema_version: self.schema_version,
@@ -105,7 +109,31 @@ impl Manifest {
 struct Contents {
     schema_version: i64,
     items: usize,
-    attachments: BTreeSet<String>,
+    /// Folder names and paths.
+    attachments: BTreeSet<(String, String)>,
+}
+
+/// The name of an attachment in a snapshot.
+fn stored_name(folder: &str, path: &str) -> String {
+    if folder.is_empty() {
+        format!("attachments/{path}")
+    } else {
+        format!("folders/{folder}/{path}")
+    }
+}
+
+/// The folder and path behind the name of an attachment in a snapshot.
+fn parse_stored(name: &str) -> Option<(&str, &str)> {
+    if let Some(path) = name.strip_prefix("attachments/") {
+        return Some(("", path));
+    }
+    name.strip_prefix("folders/")?
+        .split_once('/')
+        .filter(|(folder, _)| valid_folder_name(folder))
+}
+
+fn is_attachment(name: &str) -> bool {
+    parse_stored(name).is_some()
 }
 
 /// Identifies one state of a file. Any write or replacement changes it.
@@ -131,17 +159,20 @@ impl Stamp {
 /// file has been copied. A dry run reads all files but writes nothing and takes no lock.
 pub fn create(library: &Library, directory: &Path, dry_run: bool) -> Result<Report> {
     let directory = absolute(directory)?;
-    let root = library.attachment_dir()?;
+    let folders = library.folders()?;
     let location = physical(&directory)?;
-    if location.starts_with(physical(&root)?) {
-        return Err(Error::new(
-            Kind::Invalid,
-            "invalid_backup_directory",
-            format!(
-                "{} is inside the attachment directory; choose another backup directory",
-                directory.display()
-            ),
-        ));
+    for (_, folder) in folders.iter() {
+        if location.starts_with(physical(folder)?) {
+            return Err(Error::new(
+                Kind::Invalid,
+                "invalid_backup_directory",
+                format!(
+                    "{} is inside the attachment folder {}; choose another backup directory",
+                    directory.display(),
+                    folder.display()
+                ),
+            ));
+        }
     }
     outside_snapshots(&location)?;
     if location.exists() && !location.is_dir() {
@@ -175,7 +206,7 @@ pub fn create(library: &Library, directory: &Path, dry_run: bool) -> Result<Repo
                 |row| row.get::<_, i64>(0),
             )?
             .unsigned_abs();
-        for (name, source) in sources(library, &root, &contents)? {
+        for (name, source) in sources(library, &folders, &contents)? {
             bytes = bytes.saturating_add(transfer(&name, &source, true, None)?.0.size);
         }
         return Ok(Report {
@@ -204,7 +235,7 @@ pub fn create(library: &Library, directory: &Path, dry_run: bool) -> Result<Repo
 
     let mut files = vec![transfer(DATABASE, &database, false, None)?.0];
     let mut observed = Vec::new();
-    for (name, source) in sources(library, &root, &contents)? {
+    for (name, source) in sources(library, &folders, &contents)? {
         let target = stage.path().join(&name);
         let (entry, stamp) = transfer(&name, &source, true, Some((&target, None)))?;
         files.push(entry);
@@ -282,13 +313,19 @@ pub fn restore(snapshot: &Path, destination: &Path, dry_run: bool) -> Result<Rep
     let paths = Paths::resolve(|name| (name == "HOME").then(|| stage.path().into()))?;
     let attachments = paths.expand(&Config::default().attachments.directory)?;
     create_dir(&attachments)?;
+    let mut named = BTreeSet::new();
     for entry in &manifest.files {
         let target = if entry.path == DATABASE {
             paths.database()
         } else if let Some(name) = entry.path.strip_prefix("config/") {
             paths.config_dir.join(ORIGINAL_CONFIG).join(name)
-        } else if let Some(name) = entry.path.strip_prefix("attachments/") {
-            attachments.join(name)
+        } else if let Some((folder, name)) = parse_stored(&entry.path) {
+            if folder.is_empty() {
+                attachments.join(name)
+            } else {
+                named.insert(folder.to_string());
+                paths.expand(RESTORED_FOLDERS)?.join(folder).join(name)
+            }
         } else {
             return Err(damaged(format!("unexpected file {}", entry.path)));
         };
@@ -304,7 +341,7 @@ pub fn restore(snapshot: &Path, destination: &Path, dry_run: bool) -> Result<Rep
             return Err(damaged(format!("{} changed while restoring", entry.path)));
         }
     }
-    activate_config(&paths)?;
+    activate_config(&paths, &named)?;
 
     let connection = Connection::open(paths.database())?;
     connection.execute_batch("PRAGMA foreign_keys = ON; DELETE FROM pending_work;")?;
@@ -328,7 +365,7 @@ pub fn restore(snapshot: &Path, destination: &Path, dry_run: bool) -> Result<Rep
 }
 
 /// Configuration that cannot reach anything outside the restored home.
-fn activate_config(paths: &Paths) -> Result<()> {
+fn activate_config(paths: &Paths, folders: &BTreeSet<String>) -> Result<()> {
     let original = paths.config_dir.join(ORIGINAL_CONFIG);
     let formula = fs::read_to_string(original.join("config.toml"))
         .ok()
@@ -336,11 +373,16 @@ fn activate_config(paths: &Paths) -> Result<()> {
         .map(|config| config.citekeys.formula)
         .filter(|formula| Formula::parse(formula).is_ok())
         .unwrap_or_else(|| Citekeys::default().formula);
+    let folders: String = folders
+        .iter()
+        .map(|name| format!("{name} = \"{RESTORED_FOLDERS}/{name}\"\n"))
+        .collect();
     let text = format!(
         "# Restored by Foli. Automatic exports and downloads are off. Original commands were omitted.\n\
          # The original files are in {ORIGINAL_CONFIG}/ for reference.\n\
          exports = []\n\n\
          [attachments]\ndirectory = \"~/Library\"\n\n\
+         [attachments.folders]\n{folders}\n\
          [citekeys]\nformula = {}\n\n\
          [downloads]\non_identifier_import = false\nproviders = []\n",
         toml::Value::String(formula)
@@ -384,7 +426,7 @@ fn check(root: &Path) -> Result<Manifest> {
     for entry in &manifest.files {
         check_relative(&entry.path)?;
         let known = entry.path == DATABASE
-            || entry.path.starts_with("attachments/")
+            || is_attachment(&entry.path)
             || entry
                 .path
                 .strip_prefix("config/")
@@ -430,15 +472,15 @@ fn check(root: &Path) -> Result<Manifest> {
     }
     let attached: BTreeSet<String> = listed
         .iter()
-        .filter_map(|path| path.strip_prefix("attachments/"))
-        .map(str::to_string)
+        .filter(|path| is_attachment(path))
+        .cloned()
         .collect();
-    same_files(
-        "the database",
-        &contents.attachments,
-        "the manifest",
-        &attached,
-    )?;
+    let expected = contents
+        .attachments
+        .iter()
+        .map(|(folder, path)| stored_name(folder, path))
+        .collect();
+    same_files("the database", &expected, "the manifest", &attached)?;
     Ok(manifest)
 }
 
@@ -450,7 +492,7 @@ fn read_manifest(path: &Path) -> Result<Manifest> {
         .map_err(|error| Error::io(format!("cannot read {}", path.display()), &error))?;
     let invalid = |error: serde_json::Error| damaged(format!("{MANIFEST}: {error}"));
     let header: Header = serde_json::from_str(&text).map_err(invalid)?;
-    if header.format != FORMAT || header.version != VERSION {
+    if header.format != FORMAT || !(1..=VERSION).contains(&header.version) {
         return Err(Error::new(
             Kind::Failure,
             "backup_unsupported",
@@ -497,20 +539,26 @@ fn inspect(connection: &Connection) -> Result<Contents> {
             "the database has broken references in {table}"
         )));
     }
-    let attachments: BTreeSet<String> = db::rows(
-        connection,
-        "SELECT DISTINCT path FROM attachments",
-        [],
-        |row| row.get::<_, String>(0),
-    )?
-    .into_iter()
-    .collect();
-    for path in &attachments {
+    let schema_version = schema_version(connection)?;
+    // Older snapshots are read without upgrading them.
+    let sql = if schema_version >= 8 {
+        "SELECT DISTINCT folder, path FROM attachments"
+    } else {
+        "SELECT DISTINCT '', path FROM attachments"
+    };
+    let attachments: BTreeSet<(String, String)> =
+        db::rows(connection, sql, [], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .into_iter()
+            .collect();
+    for (folder, path) in &attachments {
         check_relative(path)?;
+        if !folder.is_empty() && !valid_folder_name(folder) {
+            return Err(damaged(format!("'{folder}' is not a folder name")));
+        }
     }
     let items: i64 = connection.query_row("SELECT count(*) FROM items", [], |row| row.get(0))?;
     Ok(Contents {
-        schema_version: schema_version(connection)?,
+        schema_version,
         items: usize::try_from(items).unwrap_or_default(),
         attachments,
     })
@@ -522,7 +570,11 @@ fn schema_version(connection: &Connection) -> Result<i64> {
 
 /// Snapshot names and live locations of the configuration and attachments.
 /// Reports every missing file at once.
-fn sources(library: &Library, root: &Path, contents: &Contents) -> Result<Vec<(String, PathBuf)>> {
+fn sources(
+    library: &Library,
+    folders: &Folders,
+    contents: &Contents,
+) -> Result<Vec<(String, PathBuf)>> {
     let mut found = Vec::new();
     for name in CONFIG_FILES {
         let path = library.paths.config_dir.join(name);
@@ -534,8 +586,17 @@ fn sources(library: &Library, root: &Path, contents: &Contents) -> Result<Vec<(S
             }
         }
     }
-    for path in &contents.attachments {
-        found.push((format!("attachments/{path}"), root.join(path)));
+    for (folder, path) in &contents.attachments {
+        let root = folders.get(folder).ok_or_else(|| {
+            Error::new(
+                Kind::Failure,
+                "backup_incomplete",
+                format!(
+                    "{folder}: {path} cannot be backed up; add '{folder}' under [attachments.folders]"
+                ),
+            )
+        })?;
+        found.push((stored_name(folder, path), root.join(path)));
     }
     let missing: Vec<String> = found
         .iter()
@@ -788,7 +849,12 @@ fn outside_live_library(home: &Path) -> Result<()> {
         return Ok(());
     };
     let config = Config::load(&paths).unwrap_or_default();
-    let attachments = paths.expand(&config.attachments.directory).ok();
+    let folders = config.attachments.resolve(&paths).ok();
+    let attachments: Vec<PathBuf> = folders
+        .iter()
+        .flat_map(Folders::iter)
+        .map(|(_, path)| path.to_path_buf())
+        .collect();
     let live = [paths.config_dir, paths.data_dir, paths.state_dir];
     for directory in live.into_iter().chain(attachments) {
         if physical(&directory).is_ok_and(|directory| home.starts_with(directory)) {
@@ -956,6 +1022,7 @@ mod tests {
             .unwrap()
             .value
             .path
+            .unwrap()
     }
 
     /// One copied file, and one linked in place that an active and a trashed item share.
@@ -1063,6 +1130,54 @@ mod tests {
     }
 
     #[test]
+    fn named_folders_are_restored_inside_the_new_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let (_, ids) = sample(&home);
+        let books = dir.path().join("Books");
+        fs::create_dir_all(books.join("nested")).unwrap();
+        // The same path as a file in the main directory.
+        let book = books.join("nested/shared file.pdf");
+        fs::write(&book, "book").unwrap();
+        fs::write(
+            home.join(".config/foli/config.toml"),
+            format!("[attachments.folders]\nbooks = \"{}\"\n", books.display()),
+        )
+        .unwrap();
+        let mut library = open(&home);
+        attach(&mut library, &ids[0], &book);
+
+        let error = create(&library, &books.join("backups"), false).unwrap_err();
+        assert_eq!(error.code, "invalid_backup_directory");
+        let backups = dir.path().join("backups");
+        let saved = create(&library, &backups, false).unwrap();
+        assert_eq!(saved.files, 3);
+        assert_eq!(
+            fs::read(saved.path.join("folders/books/nested/shared file.pdf")).unwrap(),
+            b"book"
+        );
+
+        let target = dir.path().join("restored");
+        restore(&saved.path, &target, false).unwrap();
+        let copy = open(&target);
+        let item = copy.show(&ids[0]).unwrap();
+        assert_eq!(item, library.show(&ids[0]).unwrap());
+        assert_eq!(
+            copy.attachment_path(&item.attachments[2]).unwrap(),
+            target.join("Attachments/books/nested/shared file.pdf")
+        );
+        for file in &item.attachments {
+            assert_eq!(copy.attachment_status(file).unwrap(), FileStatus::Ok);
+        }
+
+        // Without its folder, a snapshot would be incomplete.
+        fs::remove_file(home.join(".config/foli/config.toml")).unwrap();
+        let error = create(&open(&home), &backups, false).unwrap_err();
+        assert_eq!(error.code, "backup_incomplete");
+        assert!(error.message.contains("attachments.folders"));
+    }
+
+    #[test]
     fn dry_runs_write_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("home");
@@ -1167,7 +1282,7 @@ mod tests {
                 edit_manifest(root, shared, "attachments/../../escape.pdf");
             }),
             ("backup_unsupported", &|root| {
-                edit_manifest(root, "\"version\": 1", "\"version\": 2");
+                edit_manifest(root, "\"version\": 2", "\"version\": 3");
             }),
             // Consistent with the manifest, but the database still refers to the old name.
             ("backup_invalid", &|root| {

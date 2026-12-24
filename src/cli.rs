@@ -93,7 +93,8 @@ Example:
   foli search 'author:knuth year:1980..1990 "computer programming"' --sort year --json"#;
 
 const ATTACH_HELP: &str = r#"Files outside the attachment directory (~/Library by default) are copied into it under a name
-built from the reference. Files already inside are linked in place and keep their name.
+built from the reference. Files already inside are linked in place and keep their name, and so
+are files in the folders listed under [attachments.folders] in config.toml.
 Nothing is overwritten: an identical file is reused and a different one gets a number.
 Attaching the same contents again returns the existing attachment with "created": false.
 
@@ -925,10 +926,11 @@ fn attachment(command: AttachmentCommand) -> Result<Response> {
             let mut text = String::new();
             for (index, attachment) in item.attachments.iter().enumerate() {
                 let status = library.attachment_status(attachment)?;
-                let path = library.attachment_path(attachment)?;
+                let path = library.folders()?.path(attachment);
+                let path = path.map(|path| path.to_string_lossy().into_owned());
                 let mut data = json!(attachment);
                 data["position"] = json!(index + 1);
-                data["absolute_path"] = json!(path.to_string_lossy());
+                data["absolute_path"] = json!(path);
                 data["status"] = json!(status);
                 files.push(data);
                 text.push_str(&format!(
@@ -937,7 +939,7 @@ fn attachment(command: AttachmentCommand) -> Result<Response> {
                     if attachment.primary { "primary" } else { "-" },
                     status.as_str(),
                     attachment.label.as_deref().unwrap_or("-"),
-                    path.display()
+                    path.unwrap_or_else(|| attachment.name())
                 ));
             }
             let data = json!({
@@ -1018,20 +1020,16 @@ fn attached(verb: &str, outcome: Outcome<Attached>, dry_run: bool) -> Response {
     let value = &outcome.value;
     let mut data = item_data(&value.item, dry_run);
     data["attachment"] = json!(value.attachment);
-    data["path"] = json!(value.path.to_string_lossy());
+    data["path"] = json!(value.path.as_ref().map(|path| path.to_string_lossy()));
     data["changed"] = json!(value.changed);
     let prefix = if dry_run { "Dry run: " } else { "" };
-    let text = format!(
-        "{prefix}{verb} {} ({})\n",
-        value.path.display(),
-        value.item.key
-    );
+    let text = format!("{prefix}{verb} {} ({})\n", value.location(), value.item.key);
     Response::new(data, text).after(outcome)
 }
 
 /// One-line description used by `show`.
 fn file_summary(attachment: &Attachment) -> String {
-    let mut text = attachment.path.clone();
+    let mut text = attachment.name();
     if let Some(label) = &attachment.label {
         text.push_str(&format!(" [{label}]"));
     }

@@ -760,6 +760,29 @@ fn files_can_be_relinked_and_detached() {
 }
 
 #[test]
+fn files_in_a_named_folder_are_shown_with_it_and_kept() {
+    let mut s = Session::new(&[ONE]);
+    let mut config = Config::default();
+    let folder = ("books".to_string(), "~/Books".to_string());
+    config.attachments.folders.extend([folder]);
+    s.app = App::new(s.other().paths.clone(), config, KeyMap::default()).unwrap();
+    let book = s.path("Books/topology.pdf");
+    fs::create_dir(book.parent().unwrap()).unwrap();
+    fs::write(&book, "book").unwrap();
+    s.keys("F~/Books/topology.pdf");
+    s.shows("links it in place");
+    s.press(KeyCode::Enter);
+    s.finish_jobs();
+    s.keys("f");
+    s.shows("books: topology.pdf");
+    s.keys("D");
+    s.shows("Foli never deletes files in named folders");
+    s.keys("dy");
+    s.finish_jobs();
+    assert!(book.exists() && s.item("one").attachments.is_empty());
+}
+
+#[test]
 fn files_can_be_deleted_with_their_attachment() {
     let mut s = Session::new(&[ONE, TWO]);
     fs::write(s.path("a.pdf"), "a").unwrap();

@@ -88,6 +88,7 @@ impl Library {
             "schema":count("PRAGMA user_version")?,
             "database":self.paths.database(),"database_exists":self.paths.database().is_file(),
             "configuration":self.paths.config_dir,"attachments_directory":self.attachment_dir()?,
+            "attachment_folders":self.folders()?.named(),
             "backup_directory":self.backup_directory()?,
             "automatic_exports":self.automatic_targets()?.iter().map(Target::name).collect::<Vec<_>>(),
             "active":count("SELECT count(*) FROM items WHERE deleted_at IS NULL")?,
@@ -235,7 +236,7 @@ impl Library {
             );
         }
         report.attachments = files.len();
-        check_files(&self.attachment_dir()?, files, &mut report);
+        check_files(&self.folders()?, files, &mut report);
         if report.items > 0 {
             for target in snapshot.automatic_targets()? {
                 let path = &target.path;
@@ -357,10 +358,23 @@ fn hash(path: &Path) -> io::Result<String> {
     digest(File::open(path)?, io::sink())
 }
 
-fn check_files(root: &Path, files: Vec<(String, Attachment)>, report: &mut Report) {
+fn check_files(folders: &Folders, files: Vec<(String, Attachment)>, report: &mut Report) {
     let mut missing: BTreeMap<u64, Vec<(String, usize)>> = BTreeMap::new();
     let mut hashes: BTreeMap<PathBuf, String> = BTreeMap::new();
     for (key, a) in files {
+        let Some(root) = folders.get(&a.folder) else {
+            let index = report.note(
+                "attachment_folder",
+                format!(
+                    "{key} — The folder of {} is not configured. Add '{}' under [attachments.folders]",
+                    a.name(),
+                    a.folder
+                ),
+                true,
+            );
+            report.issues[index].attachment_id = Some(a.id);
+            continue;
+        };
         let result =
             regular(root, &a.path, a.origin == crate::model::Origin::Linked).and_then(|p| {
                 if let Some(value) = hashes.get(&p) {
@@ -374,7 +388,7 @@ fn check_files(root: &Path, files: Vec<(String, Attachment)>, report: &mut Repor
             Ok(current) if current == a.sha256 => continue,
             Ok(_) => report.note(
                 "attachment_modified",
-                format!("{key} — {} changed outside Foli", a.path),
+                format!("{key} — {} changed outside Foli", a.name()),
                 false,
             ),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
@@ -382,7 +396,8 @@ fn check_files(root: &Path, files: Vec<(String, Attachment)>, report: &mut Repor
                     "attachment_missing",
                     format!(
                         "{key} — {} is missing. Use foli attachment relink {key} {}",
-                        a.path, a.id
+                        a.name(),
+                        a.id
                     ),
                     true,
                 );
@@ -394,7 +409,7 @@ fn check_files(root: &Path, files: Vec<(String, Attachment)>, report: &mut Repor
             }
             Err(e) => report.note(
                 "attachment_unreadable",
-                format!("{key} — {} is unsafe or unreadable ({e})", a.path),
+                format!("{key} — {} is unsafe or unreadable ({e})", a.name()),
                 true,
             ),
         };
@@ -404,7 +419,7 @@ fn check_files(root: &Path, files: Vec<(String, Attachment)>, report: &mut Repor
         return;
     }
     // Only read potential matches when a file is missing. Never follow symlinks.
-    let mut dirs = vec![root.to_owned()];
+    let mut dirs: Vec<PathBuf> = folders.iter().map(|(_, root)| root.to_owned()).collect();
     while let Some(dir) = dirs.pop() {
         let Ok(entries) = fs::read_dir(dir) else {
             continue;
